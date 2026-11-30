@@ -969,13 +969,13 @@ declare function di:check() as element(check) {
 		else if (exists($probe/@error)) then
 			'process:execute schlägt fehl: ' || string($probe/@error)
 		else if (not(contains($probe-version, '0.1.8')) and not(starts-with($probe-version, '0.1.8'))) then
-			'Programm-Version ist "' || $probe-version || '", nötig ist 0.1.8 (Konto aus Bestätigung). install.xqy, dann als root: sh /tmp/docman-intelligence/install-linux.sh'
+			'Programm-Version ist "' || $probe-version || '", nötig ist 0.1.8 (Konto aus Bestätigung). POST /api/xml/setup/document-intelligence, dann als root: sh /tmp/docman-intelligence/install-linux.sh'
 		else if (not($job-setuid-ok)) then
-			'Job-Datei ohne setuid. install.xqy oder initialize.xqy ausführen.'
+			'Job-Datei ohne setuid. POST /api/xml/setup/document-intelligence oder initialize.xqy ausführen.'
 		else if (not($installed)) then
-			'Marker fehlt. install.xqy ausführen.'
+			'Marker fehlt. POST /api/xml/setup/document-intelligence ausführen.'
 		else if (empty($scheduled) or exists($scheduled/self::error)) then
-			'Job steht nicht im Scheduler. install.xqy ausführen.'
+			'Job steht nicht im Scheduler. POST /api/xml/setup/document-intelligence ausführen.'
 		else if (exists($active)) then
 			'Ein Lesevorgang läuft (status=running). Status-at und Sidecar beobachten.'
 		else if (count($queue) = 0) then

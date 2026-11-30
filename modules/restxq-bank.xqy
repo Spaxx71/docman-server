@@ -648,6 +648,40 @@ function dmbank:updateViaFinTSXml($user as xs:string*, $tenant as xs:string, $ye
 	dmbank:updateViaFinTSJson($user, $tenant, $year, $bank-account, $from-input, $till-input, $import)
 };
 
+(: FinTS connection probe / setup wizard :)
+declare
+    %rest:POST("{$body}")
+    %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/banks/{$bank-account}/fintsprobe")
+    %rest:query-param("user", "{$user}", "Guest")
+    %rest:consumes("application/xml")
+    %rest:consumes("text/xml")
+    %rest:consumes("application/octet-stream")
+    %output:method("xml")
+    %output:media-type("text/xml")
+function dmbank:fintsProbeXml($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string, $body) {
+	(: PIN unverändert aus Request (CDATA/Text); kein Entity-Unescape nötig. :)
+	let $parsed :=
+		try {
+			if ($body instance of document-node()) then $body
+			else if ($body instance of element()) then $body
+			else parse-xml(string($body))
+		} catch * { () }
+	let $pin :=
+		if (exists($parsed)) then normalize-space(string(($parsed//PIN)[1]))
+		else ""
+	return banking:fints-probe($main:home-data, $tenant, $bank-account, $year, $pin)
+};
+
+declare
+    %rest:GET
+    %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/banks/{$bank-account}/fintsprobe")
+    %rest:query-param("user", "{$user}", "Guest")
+    %output:method("xml")
+    %output:media-type("text/xml")
+function dmbank:fintsProbeXmlGet($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string) {
+	banking:fints-probe($main:home-data, $tenant, $bank-account, $year, ())
+};
+
 declare
     %rest:PUT("{$body}")
     %rest:path("/docman/json/tenants/{$tenant}/years/{$year}/banks/{$bank-account}/detail")

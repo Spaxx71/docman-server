@@ -384,6 +384,40 @@ function dmdocument:sepaTransfer($user as xs:string*, $tenant as xs:string, $yea
 		util:eval(xs:anyURI('/db/apps/docman/modules/functions/banking_sepa_transfer_process.xqy'))
 };
 
+declare
+    %rest:POST
+    %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/binders/{$binder}/documents/{$document-id}/sepa-direct-debit")
+    %rest:query-param("user", "{$user}", "Guest")
+    %output:method("xml")
+    %output:media-type("application/xml")
+function dmdocument:sepaDirectDebit($user as xs:string*, $tenant as xs:string, $year as xs:integer, $binder as xs:string, $document-id as xs:string) {
+	let $_ := request:set-attribute('home-data', $main:home-data)
+	let $_ := request:set-attribute('tenant', $tenant)
+	let $_ := request:set-attribute('year', string($year))
+	let $_ := request:set-attribute('binder', $binder)
+	let $_ := request:set-attribute('process-id', $document-id)
+	let $_ := request:set-attribute('username', ($user, 'Guest')[1])
+	return
+		util:eval(xs:anyURI('/db/apps/docman/modules/functions/banking_sepa_direct_debit_process.xqy'))
+};
+
+declare
+    %rest:POST
+    %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/binders/{$binder}/documents/{$document-id}/internal-transfer")
+    %rest:query-param("user", "{$user}", "Guest")
+    %output:method("xml")
+    %output:media-type("application/xml")
+function dmdocument:internalTransfer($user as xs:string*, $tenant as xs:string, $year as xs:integer, $binder as xs:string, $document-id as xs:string) {
+	let $_ := request:set-attribute('home-data', $main:home-data)
+	let $_ := request:set-attribute('tenant', $tenant)
+	let $_ := request:set-attribute('year', string($year))
+	let $_ := request:set-attribute('binder', $binder)
+	let $_ := request:set-attribute('process-id', $document-id)
+	let $_ := request:set-attribute('username', ($user, 'Guest')[1])
+	return
+		util:eval(xs:anyURI('/db/apps/docman/modules/functions/banking_internal_transfer_process.xqy'))
+};
+
 (:
 GET /api/(xml|json)/tenants/{t}/years/{y}/binders/{binder}/documents/{PRO}/payment-suggestions
 Ausgangspunkt ist der Vorgang. Pfad nur hier, nicht zusätzlich in restxq-bank:

@@ -24,6 +24,8 @@ xquery version "3.1";
 
 module namespace tenant = "http://bintellix.com/docman/tenant";
 
+declare namespace docman = "http://docman.bintellix.com";
+
 import module namespace user = "http://bintellix.com/docman/user" at "/db/apps/docman/modules/module_user.xqm";
 
 declare function tenant:existsTenant($dm-home-data as xs:string, $tenant-id as xs:string) as xs:boolean {
@@ -131,9 +133,9 @@ declare function tenant:storeTenant($dm-home-data as xs:string, $tenant-id as xs
 	let $incoming := if ($body/self::Tenant) then $body else $body/Tenant
 	return
 		if (empty($stored)) then
-			error(xs:QName('docman:TenantMissing'), concat('Tenant ', $tenant-id, ' existiert nicht.'))
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Tenant ', $tenant-id, ' existiert nicht.'))
 		else if (empty($incoming)) then
-			error(xs:QName('docman:TenantInvalid'), 'Tenant-XML fehlt.')
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Tenant-XML fehlt.')
 		else
 			let $password-in := normalize-space(string($incoming/EmailAccount/Password))
 			let $password :=
@@ -194,5 +196,57 @@ declare function tenant:storeTenant($dm-home-data as xs:string, $tenant-id as xs
 				</Tenant>
 			let $store := xmldb:store($path, 'tenant.dm.xml', $next)
 			return tenant:getTenant($dm-home-data, $tenant-id)
+};
+
+declare function tenant:list-collections($collection as xs:string) as xs:string* {
+	for $child in xmldb:get-child-collections($collection)
+	let $child-collection := concat($collection, '/', $child)
+	return
+		if (xmldb:collection-available($child-collection)) then
+			(tenant:list-collections($child-collection), $child-collection)
+		else
+			()
+};
+
+(: SM-Owner/Group und Access-Normalisierung für einen Mandanten (kein fachliches @rights). :)
+declare function tenant:applyPermissions($dm-home-data as xs:string, $tenant-id as xs:string) as element(Permissions) {
+	if (not(tenant:existsTenant($dm-home-data, $tenant-id))) then
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Tenant not found: ' || $tenant-id)
+	else
+		let $tenant-col := $dm-home-data || '/' || $tenant-id
+		let $access := user:accessNode($dm-home-data, $tenant-id)
+		let $group-id := user:groupId($access, $tenant-id)
+		let $collections := (xs:anyURI($tenant-col), tenant:list-collections($tenant-col))
+		let $set :=
+			for $collection in $collections
+			return (
+				sm:chown($collection, 'admin'),
+				sm:chgrp($collection, $group-id),
+				sm:chmod($collection, 'rwxrwx---'),
+				for $file in xmldb:get-child-resources($collection)
+				let $uri := xs:anyURI($collection || '/' || $file)
+				return (
+					sm:chown($uri, 'admin'),
+					sm:chgrp($uri, $group-id),
+					sm:chmod($uri, 'rwxrw----')
+				)
+			)
+		let $normalized :=
+			if (empty($access)) then ()
+			else user:storeAccess($dm-home-data, $tenant-id, $access)
+		return
+			<Permissions tenant="{$tenant-id}" owner="admin" group="{$group-id}" collections="{count($collections)}">
+				{$normalized}
+				<smMembers>{string-join(sm:get-group-members($group-id), ', ')}</smMembers>
+			</Permissions>
+};
+
+declare function tenant:reindex($dm-home-data as xs:string, $tenant-id as xs:string) as element(ReIndex) {
+	if (not(tenant:existsTenant($dm-home-data, $tenant-id))) then
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Tenant not found: ' || $tenant-id)
+	else
+		let $col := $dm-home-data || '/' || $tenant-id
+		let $done := xmldb:reindex($col)
+		return <ReIndex tenant="{$tenant-id}" done="{$done}" collection="{$col}"/>
 };
 

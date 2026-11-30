@@ -5,11 +5,13 @@ alwaysApply: true
 
 # Deploy: initialize.xqy
 
-Nach Änderungen an `modules/restxq-*.xqy`, `modules/module_*.xqm`, `install.xqy` oder Jobs unter `modules/functions/`:
+Nach Änderungen an `modules/restxq-*.xqy`, `modules/module_*.xqm`, `initialize/restxq-*.xqy`, `initialize/module_*`, `initialize/collection.xconf` oder Jobs unter `modules/functions/`:
 
 1. Dateien nach `/db/apps/docman/…` speichern (PUT/Sync).
 2. **Nicht** ad-hoc `exrest:register-module`, `sm:chmod` oder `sm:chown` per Query ausführen.
-3. Stattdessen **`initialize.xqy`** ausführen — dort werden RESTXQ-Module registriert und Rechte (inkl. setuid für DI-Modul/Job) gesetzt.
+3. Stattdessen **`initialize.xqy`** (oder `POST /api/xml/initialize/docman`) ausführen — dort werden RESTXQ-Module unter `modules/` und `initialize/` registriert und Basis-Rechte gesetzt.
+
+Optionale Setup-Schritte (DI, HBCI, Demo, Tenant-Permissions/Reindex) laufen über `/api/xml/setup/…` bzw. Tenant-REST — nicht ad-hoc.
 
 ## Verboten
 

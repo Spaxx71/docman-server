@@ -45,7 +45,7 @@ only_test "$ROOT/data"
 require_file "$ROOT/data/test/tenant.dm.xml"
 require_file "$ROOT/data/test/2022/year.dm.xml"
 require_file "$ROOT/data/test/2022/accounts.dm.xml"
-require_file "$ROOT/resources/collection.xconf"
+require_file "$ROOT/initialize/collection.xconf"
 if ! grep -q 'id="mycompany"' "$ROOT/data/test/tenant.dm.xml"; then
 	fail 'tenant.dm.xml hat nicht id="mycompany"'
 fi
@@ -72,16 +72,21 @@ copy_tree() {
 	rsync -a --exclude '__contents__.xml' --exclude '.DS_Store' "$1"/ "$2"/
 }
 
-cp "$ROOT/controller.xql" "$ROOT/initialize.xqy" "$ROOT/install.xqy" "$ROOT/cleanup.xqy" \
-	"$ROOT/seed-test-tenant.xqy" "$ROOT/update_module_hbci.xqy" "$ROOT/repo.xml" "$ROOT/expath-pkg.xml" "$STAGE/"
+cp "$ROOT/controller.xql" "$ROOT/initialize.xqy" "$ROOT/cleanup.xqy" \
+	"$ROOT/repo.xml" "$ROOT/expath-pkg.xml" "$STAGE/"
+if [ -f "$ROOT/seed-test-tenant.xqy" ]; then
+	cp "$ROOT/seed-test-tenant.xqy" "$STAGE/"
+fi
 copy_tree "$ROOT/modules" "$STAGE/modules"
+copy_tree "$ROOT/initialize" "$STAGE/initialize"
 copy_tree "$ROOT/views" "$STAGE/views"
 mkdir -p "$STAGE/resources"
 rsync -a \
 	--exclude '__contents__.xml' \
 	--exclude '.DS_Store' \
-	--exclude 'hbci4java-0.5.xar' \
-	--exclude '_hbci4java-0.5.xar' \
+	--exclude 'hbci4java-*.xar' \
+	--exclude '_hbci4java-*.xar' \
+	--exclude 'collection.xconf' \
 	"$ROOT/resources/" "$STAGE/resources/"
 mkdir -p "$STAGE/data"
 rsync -a --exclude '__contents__.xml' --exclude '.DS_Store' "$ROOT/data/test/" "$STAGE/data/test/"
@@ -105,7 +110,8 @@ only_test "$STAGE/data"
 require_file "$STAGE/data/test/tenant.dm.xml"
 require_file "$STAGE/data/test/2022/year.dm.xml"
 require_file "$STAGE/data/test/2022/accounts.dm.xml"
-require_file "$STAGE/resources/collection.xconf"
+require_file "$STAGE/initialize/collection.xconf"
+require_file "$STAGE/initialize/restxq-setup.xqy"
 if find "$STAGE/data" -print | grep -E -q '(^|/)(bintellix|intersecurity|ehuber)(/|$)|hbci_[^/]*\.dm\.xml'; then
 	fail "data im Paket enthält Produktionsnamen"
 fi
@@ -117,8 +123,8 @@ rm -f "$OUT"
 if ! unzip -l "$OUT" | awk '{ print $4 }' | grep -qx 'expath-pkg.xml'; then
 	fail "expath-pkg.xml liegt nicht in der Wurzel des Archivs"
 fi
-if ! unzip -l "$OUT" | awk '{ print $4 }' | grep -qx 'resources/collection.xconf'; then
-	fail "resources/collection.xconf fehlt im Archiv"
+if ! unzip -l "$OUT" | awk '{ print $4 }' | grep -qx 'initialize/collection.xconf'; then
+	fail "initialize/collection.xconf fehlt im Archiv"
 fi
 if unzip -l "$OUT" | awk '{ print $4 }' | grep -E -q '(^|/)(bintellix|intersecurity|ehuber)(/|$)|hbci_[^/]*\.dm\.xml|__contents__\.xml'; then
 	fail "Archiv enthält ausgeschlossene Daten"

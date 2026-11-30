@@ -36,8 +36,6 @@
                   </xs:restriction>
                 </xs:simpleType>
               </xs:element>
-              <xs:element name="BankUserID" type="xs:string" minOccurs="0"/>
-              <xs:element name="CustomerID" type="xs:string" minOccurs="0"/>
               <xs:element name="CustomerName" type="xs:string" minOccurs="0"/>
               <xs:element name="CurrencyUnit" type="xs:NCName"/>
               <xs:element name="OnlineBanking" minOccurs="0">
@@ -46,6 +44,10 @@
                     <xs:element name="Auth">
                       <xs:complexType>
                         <xs:sequence>
+                          <!-- FinTS-Benutzerkennung (NEED_USERID); frei vergeben, früher oft KTNR+Filiale -->
+                          <xs:element name="UserID" type="xs:string" minOccurs="0"/>
+                          <!-- FinTS-Kundenkennung (NEED_CUSTOMERID); bei Deutscher Bank oft leer -->
+                          <xs:element name="CustomerID" type="xs:string" minOccurs="0"/>
                           <xs:element name="PIN" type="xs:string"/>
                         </xs:sequence>
                         <xs:attribute name="type">
@@ -55,6 +57,8 @@
                         </xs:attribute>
                       </xs:complexType>
                     </xs:element>
+                    <!-- FinTS-Kontonummer als exakter String (kein Zero-Pad-Fallback auf KTNR/@kto) -->
+                    <xs:element name="AccountNumber" type="xs:string"/>
                     <xs:element name="Hostname" type="xs:string"/>
                     <xs:element name="Port" type="xs:positiveInteger"/>
                     <xs:element name="MessageIn">
@@ -70,6 +74,20 @@
                     <xs:element name="Passport">
                       <xs:complexType>
                         <xs:attribute name="url" type="xs:anyURI"/>
+                      </xs:complexType>
+                    </xs:element>
+                    <!-- Docman-Freigabe von Geschäftsvorfällen (enabled), unabhängig von Bank-Verfügbarkeit -->
+                    <xs:element name="Procedures" minOccurs="0">
+                      <xs:complexType>
+                        <xs:sequence>
+                          <xs:element name="Procedure" minOccurs="0" maxOccurs="unbounded">
+                            <xs:complexType>
+                              <xs:attribute name="code" type="xs:string" use="required"/>
+                              <xs:attribute name="name" type="xs:string" use="optional"/>
+                              <xs:attribute name="enabled" type="xs:boolean" use="required"/>
+                            </xs:complexType>
+                          </xs:element>
+                        </xs:sequence>
                       </xs:complexType>
                     </xs:element>
                     <xs:element name="Parameters">
@@ -138,14 +156,59 @@
                   <xs:attribute name="type" use="required" type="xs:NCName"/>
                 </xs:complexType>
               </xs:element>
-              <xs:element name="PaymentDetail" type="xs:string" minOccurs="0"/>
+              <!-- FinTS kann type="SVWZ" setzen -->
+              <xs:element name="PaymentDetail" minOccurs="0">
+                <xs:complexType>
+                  <xs:simpleContent>
+                    <xs:extension base="xs:string">
+                      <xs:attribute name="type" type="xs:string" use="optional"/>
+                    </xs:extension>
+                  </xs:simpleContent>
+                </xs:complexType>
+              </xs:element>
               <xs:element name="Usage" type="xs:string" minOccurs="0"/>
               <xs:element name="IBAN" type="xs:string" minOccurs="0" maxOccurs="1"/>
               <xs:element name="BIC" type="xs:string" minOccurs="0" maxOccurs="1"/>
-              <xs:element name="MandantRef" minOccurs="0" maxOccurs="1"/>
-              <xs:element name="CustomerRef" type="xs:string" maxOccurs="1"/>
-              <xs:element name="EndToEndRef" type="xs:string" maxOccurs="1"/>
-              <xs:element name="CreditorID" type="xs:string" minOccurs="0" maxOccurs="1"/>
+              <!-- FinTS kann type="MREF" setzen -->
+              <xs:element name="MandantRef" minOccurs="0" maxOccurs="1">
+                <xs:complexType>
+                  <xs:simpleContent>
+                    <xs:extension base="xs:string">
+                      <xs:attribute name="type" type="xs:string" use="optional"/>
+                    </xs:extension>
+                  </xs:simpleContent>
+                </xs:complexType>
+              </xs:element>
+              <!-- FinTS kann type="KREF"/"CREF" setzen; oft fehlend -->
+              <xs:element name="CustomerRef" minOccurs="0" maxOccurs="1">
+                <xs:complexType>
+                  <xs:simpleContent>
+                    <xs:extension base="xs:string">
+                      <xs:attribute name="type" type="xs:string" use="optional"/>
+                    </xs:extension>
+                  </xs:simpleContent>
+                </xs:complexType>
+              </xs:element>
+              <!-- FinTS kann type="EREF" setzen; oft fehlend -->
+              <xs:element name="EndToEndRef" minOccurs="0" maxOccurs="1">
+                <xs:complexType>
+                  <xs:simpleContent>
+                    <xs:extension base="xs:string">
+                      <xs:attribute name="type" type="xs:string" use="optional"/>
+                    </xs:extension>
+                  </xs:simpleContent>
+                </xs:complexType>
+              </xs:element>
+              <!-- FinTS kann type="CRED" setzen -->
+              <xs:element name="CreditorID" minOccurs="0" maxOccurs="1">
+                <xs:complexType>
+                  <xs:simpleContent>
+                    <xs:extension base="xs:string">
+                      <xs:attribute name="type" type="xs:string" use="optional"/>
+                    </xs:extension>
+                  </xs:simpleContent>
+                </xs:complexType>
+              </xs:element>
               <xs:element name="Primanota" type="xs:string" minOccurs="0" maxOccurs="1"/>
               <xs:element name="AddKey" minOccurs="0" maxOccurs="1">
                 <xs:complexType>
@@ -170,7 +233,16 @@
                   </xs:simpleContent>
                 </xs:complexType>
               </xs:element>
-              <xs:element name="OriginalAmount" type="xs:string" minOccurs="0" maxOccurs="1"/>
+              <!-- FinTS kann type="OAMT" setzen -->
+              <xs:element name="OriginalAmount" minOccurs="0" maxOccurs="1">
+                <xs:complexType>
+                  <xs:simpleContent>
+                    <xs:extension base="xs:string">
+                      <xs:attribute name="type" type="xs:string" use="optional"/>
+                    </xs:extension>
+                  </xs:simpleContent>
+                </xs:complexType>
+              </xs:element>
               <xs:element name="CurrencyUnit" type="xs:NCName"/>
               <xs:element name="ExternalCosts" minOccurs="0" type="xs:string" maxOccurs="1"/>
             </xs:all>
@@ -196,7 +268,8 @@
             </xs:attribute>
             <xs:attribute name="isSepa" type="xs:boolean"/>
             <xs:attribute name="isCamt" type="xs:boolean"/>
-            <xs:attribute name="budgetCategory" use="required" type="xs:token"/>
+            <!-- FinTS-Importe setzen budgetCategory oft nicht -->
+            <xs:attribute name="budgetCategory" use="optional" type="xs:token"/>
           </xs:complexType>
           <xs:key name="AccountingIDKey">
             <xs:selector xpath="Accounting"/>

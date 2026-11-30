@@ -1,8 +1,9 @@
 xquery version "3.1";
 
 (:
-Execute draft SepaTransferTask after process save:
+Execute draft/pending SepaTransferTask:
 FinTS transfer + Eigen-PDF TransferVoucherTask.
+Bei Bank-Freigabe (photoTAN): Status bleibt "pending" (wartet auf Freigabe), nicht "failed".
 :)
 
 import module namespace main="http://bintellix.com/docman/main" at "/db/apps/docman/modules/module_main.xqm";
@@ -52,18 +53,43 @@ return
 				<result><error>{$err:code}: {$err:description}</error></result>
 			}
 		let $transfer-text := string($transfer)
-		let $ok := contains($transfer-text, 'ok="true"') or contains($transfer-text, "ok='true'")
-			or (contains($transfer-text, 'TransferResult') and not(contains($transfer-text, 'ok="false"')))
-		let $failed := contains($transfer-text, 'SCA_REQUIRED') or contains($transfer-text, '<error')
-			or contains(lower-case($transfer-text), 'exception')
+		let $sca :=
+			string($transfer/@sca) = 'true'
+			or contains($transfer-text, 'SCA_REQUIRED')
+			or exists($transfer//error[@code='SCA_REQUIRED'])
+		let $ok :=
+			not($sca)
+			and (
+				contains($transfer-text, 'ok="true"')
+				or contains($transfer-text, "ok='true'")
+				or (contains($transfer-text, 'TransferResult') and not(contains($transfer-text, 'ok="false"')))
+			)
+		let $failed :=
+			not($sca)
+			and (
+				contains($transfer-text, '<error')
+				or contains(lower-case($transfer-text), 'exception')
+				or contains($transfer-text, 'ProcedureDisabled')
+				or not($ok)
+			)
 		return
-			if ($failed or not($ok)) then
+			if ($sca) then
+				let $_ := (
+					update value $task/@status with 'pending',
+					update value $task/StatusMessage with 'Wartet auf Freigabe (photoTAN/QR). Bitte TAN eingeben und ggf. erneut senden.'
+				)
+				return
+					<result ok="false" sca="true" bank-account="{$kto}">
+						<transfer>{$transfer}</transfer>
+						<task-id>{$task/@id/string()}</task-id>
+					</result>
+			else if ($failed) then
 				let $_ := (
 					update value $task/@status with 'failed',
 					update value $task/StatusMessage with string($transfer)
 				)
 				return
-					<result ok="false">
+					<result ok="false" sca="false" bank-account="{$kto}">
 						<transfer>{$transfer}</transfer>
 						<task-id>{$task/@id/string()}</task-id>
 					</result>
@@ -99,7 +125,7 @@ return
 					if ($pdf instance of xs:base64Binary or $pdf instance of xs:hexBinary) then
 						xmldb:store($collection, $file-name || '.pdf', $pdf, 'application/pdf')
 					else if ($pdf instance of node()) then
-						() (: error node :)
+						()
 					else
 						xmldb:store($collection, $file-name || '.pdf', $pdf, 'application/pdf')
 				let $rel := '/' || $tenant || '/' || $year || '/' || $binder || '/' || $file-name || '.pdf'
@@ -123,7 +149,7 @@ return
 					update value $task/StatusMessage with 'Überweisung erfolgreich, Beleg erzeugt'
 				)
 				return
-					<result ok="true">
+					<result ok="true" sca="false" bank-account="{$kto}">
 						<transfer>{$transfer}</transfer>
 						<voucher-id>{$voucher-id}</voucher-id>
 						<pdf>{$rel}</pdf>

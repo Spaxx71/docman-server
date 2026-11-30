@@ -26,11 +26,24 @@ module namespace dmtenant="http://exist-db.org/apps/restxq/docman-tenant";
 
 import module namespace main="http://bintellix.com/docman/main" at "/db/apps/docman/modules/module_main.xqm";
 import module namespace tenant="http://bintellix.com/docman/tenant" at "/db/apps/docman/modules/module_tenant.xqm";
+import module namespace user="http://bintellix.com/docman/user" at "/db/apps/docman/modules/module_user.xqm";
 
 declare namespace rest="http://exquery.org/ns/restxq";
 declare namespace output="http://www.w3.org/2010/xslt-xquery-serialization";
 declare namespace http="http://expath.org/ns/http-client";
 declare namespace rerr= "http://exquery.org/ns/restxq/error";
+
+declare function local:error-response($code as xs:string, $description as xs:string) {
+	let $local := if (contains($code, ':')) then substring-after($code, ':') else $code
+	return
+	(
+		<rest:response>
+			<http:response status="{if ($local = 'Forbidden') then '403' else if (contains($local, 'NotFound')) then '404' else '400'}" message="{$description}"/>
+		</rest:response>
+		,
+		<error code="{$code}">{$description}</error>
+	)
+};
 
 
 (: 
@@ -166,5 +179,67 @@ declare
 function dmtenant:deleteTenant($user as xs:string*, $display, $tenant-id as xs:string) {
 	()
 	(: delete node fn:collection("/db/widgets")//widget[@id = $id] :)
+};
+
+(:
+	POST /api/xml/tenants/{tenant}/permissions — SM-Rechte neu setzen (nicht Access/@rights)
+:)
+declare
+	%rest:POST
+	%rest:path("/docman/xml/tenants/{$tenant-id}/permissions")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmtenant:permissionsXML($user as xs:string*, $tenant-id as xs:string) {
+	try {
+		if (not(user:hasPermission($main:home-data, $tenant-id, 'user-access', (), 'CHANGE'))) then
+			local:error-response('Forbidden', 'Keine Berechtigung: user-access/CHANGE')
+		else
+			tenant:applyPermissions($main:home-data, $tenant-id)
+	}
+	catch * {
+		local:error-response(local-name-from-QName($err:code), string($err:description))
+	}
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/json/tenants/{$tenant-id}/permissions")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmtenant:permissionsJSON($user as xs:string*, $tenant-id as xs:string) {
+	dmtenant:permissionsXML($user, $tenant-id)
+};
+
+(:
+	POST /api/xml/tenants/{tenant}/reindex
+:)
+declare
+	%rest:POST
+	%rest:path("/docman/xml/tenants/{$tenant-id}/reindex")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmtenant:reindexXML($user as xs:string*, $tenant-id as xs:string) {
+	try {
+		if (not(user:hasPermission($main:home-data, $tenant-id, 'tenant_settings', (), 'CHANGE'))) then
+			local:error-response('Forbidden', 'Keine Berechtigung: tenant_settings/CHANGE')
+		else
+			tenant:reindex($main:home-data, $tenant-id)
+	}
+	catch * {
+		local:error-response(local-name-from-QName($err:code), string($err:description))
+	}
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/json/tenants/{$tenant-id}/reindex")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmtenant:reindexJSON($user as xs:string*, $tenant-id as xs:string) {
+	dmtenant:reindexXML($user, $tenant-id)
 };
 

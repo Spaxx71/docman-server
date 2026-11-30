@@ -10,9 +10,17 @@ declare function alerts:collection($home as xs:string, $tenant as xs:string, $ye
 	$home || '/' || $tenant || '/' || $year
 };
 
+(: RESTXQ serialisiert DB-Knoten über cglib — Kopie im Speicher vermeidet 500. :)
+declare function alerts:detach($alerts as element(Alerts)) as element(Alerts) {
+	element Alerts {
+		$alerts/@*,
+		$alerts/node()
+	}
+};
+
 declare function alerts:list($home as xs:string, $tenant as xs:string, $year as xs:integer) as element(Alerts) {
 	let $path := alerts:collection($home, $tenant, $year) || '/alerts.dm.xml'
-	return
+	let $alerts :=
 		if (doc-available($path)) then
 			let $stored := doc($path)/Alerts
 			return
@@ -20,6 +28,7 @@ declare function alerts:list($home as xs:string, $tenant as xs:string, $year as 
 				else <Alerts version="1.0"/>
 		else
 			<Alerts version="1.0"/>
+	return alerts:detach($alerts)
 };
 
 declare function alerts:invalid($alerts as element(Alerts)) as xs:boolean {

@@ -22,6 +22,8 @@ xquery version "3.1";
 
 module namespace user = "http://bintellix.com/docman/user";
 
+declare namespace docman = "http://docman.bintellix.com";
+
 declare function user:currentUsername() as xs:string {
 	string(sm:id()/sm:id/sm:real/sm:username)
 };
@@ -108,7 +110,12 @@ declare function user:requirePermission(
 	$need as xs:string
 ) as empty-sequence() {
 	if (user:hasPermission($dm-home-data, $tenant, $type, $id, $need)) then ()
-	else error(xs:QName('docman:Forbidden'), concat('Keine Berechtigung: ', $type, '/', $need))
+	else
+		(: Kein Prefixed-QName — xs:QName('docman:…') ist in manchen eXist-Kontexten XPST0081. :)
+		fn:error(
+			QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'),
+			concat('Keine Berechtigung: ', $type, '/', $need)
+		)
 };
 
 declare function user:serializePermissions($permissions as element(Permissions)?) as element(Permissions)? {
@@ -211,7 +218,7 @@ declare function user:assignTenantUser(
 	let $name := normalize-space($username)
 	return
 		if ($name = '' or not(sm:user-exists($name))) then
-			error(xs:QName('docman:UserMissing'), concat('Benutzer fehlt: ', $name))
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer fehlt: ', $name))
 		else
 			let $access := user:accessNode($dm-home-data, $tenant)
 			let $group-id := user:groupId($access, $tenant)
@@ -238,7 +245,7 @@ declare function user:updateTenantUserPermissions(
 	let $existing := user:accessUsers($access)
 	return
 		if (empty($existing[@id = $name])) then
-			error(xs:QName('docman:UserMissing'), concat('Benutzer nicht im Tenant: ', $name))
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer nicht im Tenant: ', $name))
 		else
 			let $others := $existing[not(@id = $name)]
 			let $node := <User id="{$name}">{user:serializePermissions($permissions)}</User>
@@ -258,7 +265,7 @@ declare function user:removeTenantUser($dm-home-data as xs:string, $tenant as xs
 
 declare function user:listAdminUsers() as element(Users) {
 	if (not(user:isDba())) then
-		error(xs:QName('docman:Forbidden'), 'Nur Docman-Admin (dba).')
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
 	else
 		<Users version="1.0" scope="admin">
 		{
@@ -284,15 +291,15 @@ declare function user:listAdminUsers() as element(Users) {
 
 declare function user:createAccount($username as xs:string, $password as xs:string, $primary-group as xs:string?) as element(User) {
 	if (not(user:isDba())) then
-		error(xs:QName('docman:Forbidden'), 'Nur Docman-Admin (dba).')
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
 	else
 		let $name := normalize-space($username)
 		let $group := if (normalize-space($primary-group) != '') then normalize-space($primary-group) else 'docman'
 		return
 			if ($name = '' or string-length($password) < 1) then
-				error(xs:QName('docman:UserInvalid'), 'Benutzername oder Passwort fehlt.')
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Benutzername oder Passwort fehlt.')
 			else if (sm:user-exists($name)) then
-				error(xs:QName('docman:UserExists'), concat('Benutzer existiert: ', $name))
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer existiert: ', $name))
 			else
 				let $create :=
 					(
@@ -305,12 +312,12 @@ declare function user:createAccount($username as xs:string, $password as xs:stri
 
 declare function user:setAccountEnabled($username as xs:string, $enabled as xs:boolean) as element(User) {
 	if (not(user:isDba())) then
-		error(xs:QName('docman:Forbidden'), 'Nur Docman-Admin (dba).')
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
 	else
 		let $name := normalize-space($username)
 		return
 			if (not(sm:user-exists($name))) then
-				error(xs:QName('docman:UserMissing'), concat('Benutzer fehlt: ', $name))
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer fehlt: ', $name))
 			else
 				let $set := sm:set-account-enabled($name, $enabled)
 				return <User id="{$name}" enabled="{$enabled}"/>
@@ -318,12 +325,12 @@ declare function user:setAccountEnabled($username as xs:string, $enabled as xs:b
 
 declare function user:resetPassword($username as xs:string, $password as xs:string) as element(User) {
 	if (not(user:isDba())) then
-		error(xs:QName('docman:Forbidden'), 'Nur Docman-Admin (dba).')
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
 	else
 		let $name := normalize-space($username)
 		return
 			if (not(sm:user-exists($name)) or string-length($password) < 1) then
-				error(xs:QName('docman:UserInvalid'), 'Benutzer oder Passwort ungültig.')
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Benutzer oder Passwort ungültig.')
 			else
 				let $set := sm:passwd($name, $password)
 				return <User id="{$name}"/>
@@ -331,7 +338,7 @@ declare function user:resetPassword($username as xs:string, $password as xs:stri
 
 declare function user:deleteAccount($username as xs:string) as element(deleted) {
 	if (not(user:isDba())) then
-		error(xs:QName('docman:Forbidden'), 'Nur Docman-Admin (dba).')
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
 	else
 		let $name := normalize-space($username)
 		let $groups :=
@@ -346,9 +353,9 @@ declare function user:deleteAccount($username as xs:string) as element(deleted) 
 		let $tenant-groups := $groups[not(. = ('dba', 'docman', 'guest', 'nogroup'))]
 		return
 			if (not(sm:user-exists($name))) then
-				error(xs:QName('docman:UserMissing'), concat('Benutzer fehlt: ', $name))
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer fehlt: ', $name))
 			else if (exists($tenant-groups)) then
-				error(xs:QName('docman:UserInTenant'), concat('Benutzer noch in Gruppen: ', string-join($tenant-groups, ', ')))
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer noch in Gruppen: ', string-join($tenant-groups, ', ')))
 			else
 				let $remove := sm:remove-account($name)
 				return <deleted id="{$name}"/>

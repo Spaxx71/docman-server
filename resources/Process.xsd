@@ -291,8 +291,8 @@
       </xs:element>
       <xs:element name="BankBalancingTask">
         <xs:annotation>
-          <xs:documentation>Kontoausgleich (Überwiesunge zwischen eigenen
-            Bankkonen)</xs:documentation>
+          <xs:documentation>Kontoausgleich (Überweisung zwischen eigenen
+            Bankkonten)</xs:documentation>
         </xs:annotation>
         <xs:complexType>
           <xs:complexContent>
@@ -324,6 +324,7 @@
                 <xs:element name="Other" minOccurs="1" type="xs:positiveInteger"> </xs:element>
                 <xs:element name="RefID" type="RefID"/>
                 <xs:element name="TriggerDate"/>
+                <xs:element name="StatusMessage" type="xs:string" minOccurs="0"/>
                 <xs:element name="Description">
                   <xs:simpleType>
                     <xs:restriction base="Description">
@@ -332,6 +333,16 @@
                   </xs:simpleType>
                 </xs:element>
               </xs:sequence>
+              <xs:attribute name="status" use="optional">
+                <xs:simpleType>
+                  <xs:restriction base="xs:string">
+                    <xs:enumeration value="draft"/>
+                    <xs:enumeration value="pending"/>
+                    <xs:enumeration value="sent"/>
+                    <xs:enumeration value="failed"/>
+                  </xs:restriction>
+                </xs:simpleType>
+              </xs:attribute>
             </xs:extension>
           </xs:complexContent>
         </xs:complexType>
@@ -716,6 +727,56 @@
                 <xs:element name="Trigger" minOccurs="0"/>
               </xs:sequence>
               <xs:attribute name="paymentType"/>
+            </xs:extension>
+          </xs:complexContent>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="SepaDirectDebitTask" maxOccurs="1" minOccurs="0">
+        <xs:annotation>
+          <xs:documentation>SEPA-Bankeinzug (Lastschrift) aus dem Vorgang.</xs:documentation>
+        </xs:annotation>
+        <xs:complexType>
+          <xs:complexContent>
+            <xs:extension base="Task">
+              <xs:sequence>
+                <xs:element name="Files">
+                  <xs:complexType>
+                    <xs:sequence>
+                      <xs:element name="File" maxOccurs="1" minOccurs="0" type="FileType"/>
+                    </xs:sequence>
+                  </xs:complexType>
+                </xs:element>
+                <xs:element name="Bookings"/>
+                <xs:element name="Amount">
+                  <xs:complexType>
+                    <xs:attribute ref="value"/>
+                    <xs:attribute ref="unit"/>
+                  </xs:complexType>
+                </xs:element>
+                <xs:element name="SourceAccount" type="xs:string"/>
+                <xs:element name="DebtorName" type="xs:string"/>
+                <xs:element name="DebtorIban" type="xs:string"/>
+                <xs:element name="DebtorBic" type="xs:string" minOccurs="0"/>
+                <xs:element name="DebtorCountry" type="xs:string" minOccurs="0" default="DE"/>
+                <xs:element name="MandateRef" type="xs:string"/>
+                <xs:element name="MandateDate" type="xs:date" minOccurs="0"/>
+                <xs:element name="CreditorId" type="xs:string"/>
+                <xs:element name="UsageText" type="xs:string" minOccurs="0"/>
+                <xs:element name="ExecutionDate" type="xs:date" minOccurs="0"/>
+                <xs:element name="StatusMessage" type="xs:string" minOccurs="0"/>
+                <xs:element name="RefID" type="xs:string" minOccurs="0"/>
+                <xs:element name="Description" type="xs:string" minOccurs="0"/>
+              </xs:sequence>
+              <xs:attribute name="status" use="optional">
+                <xs:simpleType>
+                  <xs:restriction base="xs:string">
+                    <xs:enumeration value="draft"/>
+                    <xs:enumeration value="pending"/>
+                    <xs:enumeration value="sent"/>
+                    <xs:enumeration value="failed"/>
+                  </xs:restriction>
+                </xs:simpleType>
+              </xs:attribute>
             </xs:extension>
           </xs:complexContent>
         </xs:complexType>

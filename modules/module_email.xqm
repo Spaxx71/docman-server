@@ -562,6 +562,111 @@ declare function local:imap-day($year as xs:integer, $month as xs:integer, $day 
 	return concat(string($day), '-', $months[$month], '-', string($year))
 };
 
+declare function local:imap-search-ids($found as element(imap)) as xs:integer* {
+	if ($found/@ok = 'false') then
+		()
+	else
+		let $text := normalize-space(string-join($found/line[contains(., 'SEARCH')], ' '))
+		for $token in tokenize(substring-after($text, 'SEARCH'), '\s+')
+		where matches($token, '^\d+$')
+		return xs:integer($token)
+};
+
+(: IMAP TEXT = Header + Body. Jahr über SINCE/BEFORE. :)
+declare function local:imap-text-ids($box as element(mailbox), $folder as xs:string, $year as xs:integer, $q as xs:string) as xs:integer* {
+	let $folder-name := local:folder-name($folder)
+	let $quoted := local:imap-quote(normalize-space($q))
+	let $range := concat('SINCE ', local:imap-day($year, 1, 1), ' BEFORE ', local:imap-day($year + 1, 1, 1))
+	let $select := concat('SELECT ', local:imap-quote($folder-name))
+	let $with-charset := local:imap($box, ($select, concat('SEARCH CHARSET UTF-8 ', $range, ' TEXT ', $quoted)))
+	let $ids := local:imap-search-ids($with-charset)
+	return
+		if (exists($ids) or string($with-charset/@ok) = 'true') then
+			$ids
+		else
+			local:imap-search-ids(local:imap($box, ($select, concat('SEARCH ', $range, ' TEXT ', $quoted))))
+};
+
+declare function local:unquote-imap($value as xs:string) as xs:string {
+	let $raw := normalize-space($value)
+	return
+		if ($raw = '' or $raw = 'NIL') then
+			''
+		else if (starts-with($raw, '"') and ends-with($raw, '"') and string-length($raw) ge 2) then
+			replace(replace(substring($raw, 2, string-length($raw) - 2), '\\"', '"'), '\\\\', '\\')
+		else
+			$raw
+};
+
+(: Aus FETCH ENVELOPE: quoted Strings = Date/Subject; Absender aus mailbox-host. :)
+declare function local:parse-envelope-line($text as xs:string, $folder-name as xs:string) as element(message)? {
+	if (not(matches($text, '^\* \d+ FETCH \(ENVELOPE'))) then
+		()
+	else
+		let $number := xs:integer(replace($text, '^\* (\d+) FETCH \(ENVELOPE.*$', '$1'))
+		let $quoted := analyze-string($text, '"([^"\\]|\\.)*"')//fn:match
+		let $date := local:unquote-imap(string($quoted[1]))
+		let $subject := local:unquote-imap(string($quoted[2]))
+		let $mailbox := analyze-string($text, 'NIL\s+"([^"]+)"\s+"([^"]+)"')//fn:match[1]
+		let $from :=
+			if (exists($mailbox)) then
+				concat(string($mailbox/fn:group[@nr = '1']), '@', string($mailbox/fn:group[@nr = '2']))
+			else
+				let $email := analyze-string($text, '[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}')//fn:match[1]
+				return string($email)
+		return
+			<message number="{$number}" folder="{$folder-name}">
+				<sent>{$date}</sent>
+				<subject>{$subject}</subject>
+				<from>{$from}</from>
+			</message>
+};
+
+declare function local:fetch-envelopes($box as element(mailbox), $folder as xs:string, $ids as xs:integer+) as element(message)* {
+	let $folder-name := local:folder-name($folder)
+	let $set := string-join(for $id in $ids return string($id), ',')
+	let $fetched := local:imap($box, (
+		concat('SELECT ', local:imap-quote($folder-name)),
+		concat('FETCH ', $set, ' (ENVELOPE)')
+	))
+	return
+		if ($fetched/@ok = 'false') then
+			()
+		else
+			for $line in $fetched/line
+			return local:parse-envelope-line(string($line), $folder-name)
+};
+
+(:
+	Volltextsuche serverseitig per IMAP TEXT (Content-Suche auf dem Mailhost).
+	Docman lädt nur ENVELOPE der Treffer-IDs — keinen Message-Body, keine volle Ordnerliste.
+:)
+declare function email:search-messages(
+	$tenant as xs:string,
+	$folder as xs:string?,
+	$year as xs:integer,
+	$q as xs:string,
+	$limit as xs:integer
+) as element(message)* {
+	let $query := normalize-space($q)
+	let $box := local:mailbox($tenant)
+	let $folder-name := local:folder-name($folder)
+	return
+		if ($query = '' or empty($box) or $limit lt 1) then
+			()
+		else
+			try {
+				let $ids := subsequence(local:imap-text-ids($box, $folder-name, $year, $query), 1, $limit)
+				return
+					if (empty($ids)) then
+						()
+					else
+						local:fetch-envelopes($box, $folder-name, $ids)
+			} catch * {
+				()
+			}
+};
+
 (: Offene Nachrichten des Jahres: im Posteingang, ohne Kennzeichen erledigt. :)
 declare function email:count-unfinished($tenant as xs:string, $year as xs:integer) as xs:integer {
 	let $box := local:mailbox($tenant)
@@ -575,13 +680,7 @@ declare function email:count-unfinished($tenant as xs:string, $year as xs:intege
 		else
 			try {
 				let $found := local:imap($box, ('SELECT "INBOX"', $search))
-				let $text := normalize-space(string-join($found/line[contains(., 'SEARCH')], ' '))
-				let $ids := tokenize(substring-after($text, 'SEARCH'), '\s+')[matches(., '^\d+$')]
-				return
-					if ($found/@ok = 'false') then
-						0
-					else
-						count($ids)
+				return count(local:imap-search-ids($found))
 			} catch * {
 				0
 			}

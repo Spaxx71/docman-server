@@ -39,12 +39,29 @@ declare variable $banking:match-days-after as xs:integer := 21;
 
 (: declare decimal-format local:EU decimal-separator = "," grouping-separator = "."; :)
 
+(: Filename-safe token for passport paths. :)
+declare function banking:passport-token($value as xs:string?) as xs:string {
+	let $raw := normalize-space(string($value))
+	let $safe := replace($raw, '[^A-Za-z0-9._-]', '_')
+	return if ($safe != '') then $safe else 'unknown'
+};
+
 (: Persistent passport path: absolute Passport/@url or EXIST_HOME/docman-passports.
-   Relative placeholders like passport_123456789.dat are ignored – they resolve to the
-   JVM cwd and break PinTan instantiation. :)
+   Shared per bank login: passport_{BLZ}_{UserID}.dat (not per Unterkonto/@kto).
+   Relative placeholders and /tmp/passport*.dat are ignored. :)
 declare function banking:passport-path($bank as element(BankAccount)?, $account-id as xs:string) as xs:string {
-	let $configured := normalize-space(string(($bank/BankAccountDetail/OnlineBanking/Passport/@url)[1]))
-	let $default := system:get-exist-home() || '/docman-passports/passport_' || $account-id || '.dat'
+	let $online := $bank/BankAccountDetail/OnlineBanking
+	let $configured := normalize-space(string(($online/Passport/@url)[1]))
+	let $blz := banking:passport-token((
+		$bank/BankAccountDetail/BLZ[normalize-space(.) != ''],
+		$online/Hostname[normalize-space(.) != '']
+	)[1])
+	let $user-id := banking:passport-token((
+		$online/Auth/UserID[normalize-space(.) != ''],
+		$online/Auth/BankUserID[normalize-space(.) != ''],
+		$account-id
+	)[1])
+	let $default := system:get-exist-home() || '/docman-passports/passport_' || $blz || '_' || $user-id || '.dat'
 	(: /tmp/passport*.dat is a legacy placeholder, not a stable store. :)
 	let $legacy-tmp := matches($configured, '^/tmp/passport.*\.dat$')
 	let $absolute :=
@@ -66,6 +83,42 @@ declare function banking:passport-path($bank as element(BankAccount)?, $account-
 
 declare function banking:as-string($value) as xs:string {
 	string-join($value ! string(.), '')
+};
+
+(: Loaded hbci4java XAR version (empty if module missing). :)
+declare function banking:hbci-module-version() as xs:string {
+	let $fn := function-lookup(xs:QName("hbci4java:version"), 0)
+	return
+		if (exists($fn)) then banking:as-string($fn())
+		else ""
+};
+
+(: FinTS-Kontonummer: Pflicht-String OnlineBanking/AccountNumber, kein Fallback auf KTNR/@kto. :)
+declare function banking:fints-account-number($bank as element(BankAccount)?) as xs:string {
+	let $acc := normalize-space(string($bank/BankAccountDetail/OnlineBanking/AccountNumber))
+	return
+		if ($acc = '') then
+			error(xs:QName('docman:MissingAccountNumber'), 'OnlineBanking/AccountNumber is required (exact FinTS account number string).')
+		else
+			$acc
+};
+
+(: Geschäftsvorfall in der Bankverbindung freigeschaltet? :)
+declare function banking:procedure-enabled($bank as element(BankAccount)?, $code as xs:string) as xs:boolean {
+	exists($bank/BankAccountDetail/OnlineBanking/Procedures/Procedure[
+		upper-case(@code) = upper-case($code)
+		and (@enabled = 'true' or @enabled = '1')
+	])
+};
+
+declare function banking:require-procedure($bank as element(BankAccount)?, $code as xs:string, $label as xs:string) {
+	if (banking:procedure-enabled($bank, $code)) then
+		()
+	else
+		error(
+			xs:QName('docman:ProcedureDisabled'),
+			concat($label, ' (', $code, ') ist für dieses Konto nicht freigeschaltet. In der Bankverbindung unter Geschäftsvorfälle aktivieren.')
+		)
 };
 
 declare function banking:passport-secret($bank as element(BankAccount)?) as xs:string {
@@ -107,6 +160,159 @@ declare function banking:hbci-initialize(
 			error(xs:QName("docman:HbciMissing"), "hbci4java:initialize is not available (expected arity 17 or 15)")
 };
 
+(:
+	arangeDirectDebit / arangeInternalTransfer fehlen in älteren hbci4java-XARs (z. B. 0.6).
+	Statische Aufrufe verhindern dann das Laden von module_banking und damit restxq-bank (HTTP 405).
+:)
+declare function banking:hbci-arange-bank-transfer(
+	$account-key as xs:string,
+	$country as xs:string, $bic as xs:string, $iban as xs:string, $name as xs:string,
+	$date as xs:date, $amount as xs:double, $currency as xs:string, $usage as xs:string
+) {
+	let $fn := function-lookup(xs:QName("hbci4java:arangeBankTransfer"), 9)
+	return
+		if (exists($fn)) then
+			$fn($account-key, $country, $bic, $iban, $name, $date, $amount, $currency, $usage)
+		else
+			error(xs:QName("docman:HbciMissing"), "hbci4java:arangeBankTransfer is not available")
+};
+
+declare function banking:hbci-arange-direct-debit(
+	$account-key as xs:string,
+	$country as xs:string, $bic as xs:string, $iban as xs:string, $name as xs:string,
+	$date as xs:date, $amount as xs:double, $currency as xs:string, $usage as xs:string,
+	$mandate-id as xs:string, $mandate-date as xs:date, $creditor-id as xs:string
+) {
+	let $fn := function-lookup(xs:QName("hbci4java:arangeDirectDebit"), 12)
+	return
+		if (exists($fn)) then
+			$fn($account-key, $country, $bic, $iban, $name, $date, $amount, $currency, $usage, $mandate-id, $mandate-date, $creditor-id)
+		else
+			error(xs:QName("docman:HbciMissing"), "hbci4java:arangeDirectDebit is not available (XAR mit Lastschrift-Support noetig)")
+};
+
+declare function banking:hbci-arange-internal-transfer(
+	$account-key as xs:string,
+	$country as xs:string, $bic as xs:string, $iban as xs:string, $name as xs:string,
+	$date as xs:date, $amount as xs:double, $currency as xs:string, $usage as xs:string
+) {
+	let $fn := function-lookup(xs:QName("hbci4java:arangeInternalTransfer"), 9)
+	return
+		if (exists($fn)) then
+			$fn($account-key, $country, $bic, $iban, $name, $date, $amount, $currency, $usage)
+		else
+			error(xs:QName("docman:HbciMissing"), "hbci4java:arangeInternalTransfer is not available (XAR mit HKCUM-Support noetig)")
+};
+
+(: FinTS setup probe: one login, structured diagnosis. $pin-override empty → use stored PIN. :)
+declare function banking:fints-probe(
+	$home-data as xs:string,
+	$tenant as xs:string,
+	$bank-account as xs:string,
+	$year as xs:integer,
+	$pin-override as xs:string?
+) {
+	let $bank := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account])[1]
+	let $detail := $bank/BankAccountDetail
+	let $online := $detail/OnlineBanking
+	let $bank-user-id := banking:as-string((
+		$online/Auth/UserID[normalize-space(.) != ''],
+		$online/Auth/BankUserID[normalize-space(.) != ''],
+		$detail/BankUserID[normalize-space(.) != ''],
+		$detail/UserID[normalize-space(.) != '']
+	)[1])
+	let $customer-id := banking:as-string((
+		$online/Auth/CustomerID[normalize-space(.) != ''],
+		$detail/CustomerID[normalize-space(.) != '']
+	)[1])
+	let $account-key-id :=
+		if (normalize-space($customer-id) != '') then $customer-id
+		else if (normalize-space($bank-user-id) != '') then $bank-user-id
+		else $bank-account
+	let $account-key := 'probe_' || $account-key-id || '_' || $bank-account
+	let $passport := banking:passport-path($bank, $account-key-id)
+	let $secret := banking:passport-secret($bank)
+	let $port := if (banking:as-string($online/Port) castable as xs:integer) then xs:integer(banking:as-string($online/Port)) else 443
+	let $blz := banking:as-string($detail/BLZ)
+	let $bic := banking:as-string($detail/BIC)
+	let $iban := banking:as-string($detail/IBAN)
+	let $ktnr := normalize-space(string($online/AccountNumber))
+	let $auth-type :=
+		if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type))
+		else 901
+	let $stored-pin := banking:as-string($online/Auth/PIN)
+	let $pin-raw := normalize-space(string($pin-override))
+	let $pin :=
+		if ($pin-raw != '' and not(matches($pin-raw, '^\*+$'))) then $pin-raw
+		else if ($stored-pin != '' and not(matches($stored-pin, '^\*+$'))) then $stored-pin
+		else ''
+	let $hostname := banking:as-string($online/Hostname)
+	let $probe-fn := function-lookup(xs:QName("hbci4java:probe"), 15)
+	return
+		if (not($detail)) then
+			<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="bank">
+				<Error step="bank">Bankkonto nicht gefunden.</Error>
+			</FinTSProbe>
+		else if ($bank-user-id = '') then
+			<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="auth">
+				<Error step="auth">UserID fehlt.</Error>
+			</FinTSProbe>
+		else if ($pin = '') then
+			<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="auth">
+				<Error step="auth">PIN fehlt.</Error>
+			</FinTSProbe>
+		else if (empty($probe-fn)) then
+			<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="module">
+				<Error step="module">hbci4java:probe nicht verfuegbar (XAR 0.6.2+ noetig).</Error>
+			</FinTSProbe>
+		else
+			let $raw := banking:as-string($probe-fn(
+				$account-key, "DE", $port, $blz, $bic, $iban, $ktnr,
+				$bank-user-id, $customer-id, $secret, $auth-type, $pin,
+				$hostname, $passport, "interactive"
+			))
+			let $closed := try { hbci4java:close($account-key) } catch * { () }
+			let $parsed :=
+				try { parse-xml($raw) } catch * { () }
+			let $msg-in :=
+				if (normalize-space(string($online/MessageIn/@url)) != '') then string($online/MessageIn/@url)
+				else 'https://docman.bintellix.com/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/send'
+			let $msg-out :=
+				if (normalize-space(string($online/MessageOut/@url)) != '') then string($online/MessageOut/@url)
+				else 'https://docman.bintellix.com/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/receive'
+			return
+				if (exists($parsed/FinTSProbe)) then
+					let $probe := $parsed/FinTSProbe
+					return
+						<FinTSProbe>
+							{$probe/@*}
+							{$probe/*[not(self::SuggestedOnlineBanking)]}
+							<SuggestedOnlineBanking>
+								{
+									if (exists($probe/SuggestedOnlineBanking/Hostname)) then $probe/SuggestedOnlineBanking/Hostname
+									else if ($hostname != '') then <Hostname>{$hostname}</Hostname>
+									else ()
+								}
+								{
+									if (exists($probe/SuggestedOnlineBanking/Port)) then $probe/SuggestedOnlineBanking/Port
+									else <Port>{$port}</Port>
+								}
+								{$probe/SuggestedOnlineBanking/AccountNumber}
+								{
+									if (exists($probe/SuggestedOnlineBanking/Passport)) then $probe/SuggestedOnlineBanking/Passport
+									else <Passport url="{$passport}"/>
+								}
+								<MessageIn url="{$msg-in}"/>
+								<MessageOut url="{$msg-out}"/>
+								{$probe/SuggestedOnlineBanking/Procedures}
+							</SuggestedOnlineBanking>
+						</FinTSProbe>
+				else
+					<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="parse">
+						<Error step="parse">{$raw}</Error>
+					</FinTSProbe>
+};
+
 declare function banking:listBankAccounts ($home-data as xs:string, $tenant as xs:string, $year as xs:integer) {
 	let $bank-accounts := collection($home-data||'/'||$tenant||'/'||$year)/BankAccount
 	return
@@ -119,8 +325,22 @@ declare function banking:listBankAccounts ($home-data as xs:string, $tenant as x
 			return
 			<BankAccount kto="{$bank-account/@kto}" year="{$year}" hasOnlineBanking="{exists($bank-account/BankAccountDetail/OnlineBanking/*)}">
 				<BankAccountDetail>
-				{$bank-account/BankAccountDetail/@*}
-				{$bank-account/BankAccountDetail/*[name()!='OnlineBanking']}
+				{
+					let $detail := $bank-account/BankAccountDetail
+					let $user-id := banking:as-string((
+						$detail/OnlineBanking/Auth/UserID[normalize-space(.) != ''],
+						$detail/OnlineBanking/Auth/BankUserID[normalize-space(.) != ''],
+						$detail/BankUserID[normalize-space(.) != ''],
+						$detail/UserID[normalize-space(.) != ''],
+						$detail/CustomerID[normalize-space(.) != ''],
+						$detail/OnlineBanking/Auth/CustomerID[normalize-space(.) != '']
+					)[1])
+					return (
+						$detail/@*,
+						$detail/*[not(self::OnlineBanking or self::BankUserID or self::CustomerID or self::UserID)],
+						<UserID>{$user-id}</UserID>
+					)
+				}
 				</BankAccountDetail>
 				
 				{
@@ -174,19 +394,35 @@ declare function banking:getBankAccountDetail ($home-data as xs:string, $tenant 
 	let $bank-account := collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account-id]
 	let $detail := $bank-account/BankAccountDetail
 	let $online := $detail/OnlineBanking
+	let $hbci-version := banking:hbci-module-version()
+	let $fints-account := banking:fints-account-number($bank-account)
 	return
-		<BankAccount version="1.0" kto="{$bank-account-id}" hasOnlineBanking="{exists($online/*)}">
+		<BankAccount version="1.0" kto="{$bank-account-id}" hasOnlineBanking="{exists($online/*)}" hbci-module="{$hbci-version}" fints-account="{$fints-account}">
 			<BankAccountDetail>
 				{$detail/@*}
-				{$detail/*[name()!='OnlineBanking' and name()!='Notes']}
-				<OnlineBanking>
-					{$online/@*}
+				{$detail/*[not(self::OnlineBanking or self::Notes or self::BankUserID or self::CustomerID or self::UserID)]}
+				<OnlineBanking hbci-module="{$hbci-version}" fints-account="{$fints-account}">
+					{$online/@*[not(name() = ('hbci-module', 'fints-account'))]}
 					{
-						(: Auth-Typ für die Oberfläche, PIN nur maskiert. :)
-						if (exists($online/Auth)) then
-							<Auth type="{$online/Auth/@type}">
-								<PIN>{if (normalize-space(string($online/Auth/PIN)) = '') then '' else '********'}</PIN>
-							</Auth>
+						(: Auth inkl. PIN für die Bankeinstellungen (UserID/CustomerID/PIN).
+						   Legacy: BankUserID/CustomerID lagen früher unter BankAccountDetail. :)
+						if (exists($online/Auth) or exists($detail/(BankUserID|UserID|CustomerID))) then
+							let $user-id := banking:as-string((
+								$online/Auth/UserID[normalize-space(.) != ''],
+								$online/Auth/BankUserID[normalize-space(.) != ''],
+								$detail/BankUserID[normalize-space(.) != ''],
+								$detail/UserID[normalize-space(.) != '']
+							)[1])
+							let $customer-id := banking:as-string((
+								$online/Auth/CustomerID[normalize-space(.) != ''],
+								$detail/CustomerID[normalize-space(.) != '']
+							)[1])
+							return
+								<Auth type="{if (exists($online/Auth/@type)) then $online/Auth/@type else '901'}">
+									<UserID>{$user-id}</UserID>
+									<CustomerID>{$customer-id}</CustomerID>
+									<PIN>{banking:as-string($online/Auth/PIN)}</PIN>
+								</Auth>
 						else ()
 					}
 					{$online/*[not(self::Auth)]}
@@ -636,12 +872,23 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 	let $usedIDs := banking:listAccountingIDs ($home-data, $tenant, $bank-account, xs:integer(format-date($till,'[Y0000]')))
 	let $detail := $bank/BankAccountDetail
 	let $online := $detail/OnlineBanking
-	(: Session key must be unique per Docman account; shared CustomerIDs collide otherwise.
+	(: FinTS NEED_USERID / NEED_CUSTOMERID: Auth/UserID bzw. Auth/CustomerID (Legacy: Detail/BankUserID).
+	   Session key must be unique per Docman account; shared CustomerIDs collide otherwise.
 	   Keep filename-safe (no '#') because hbci4j writes passport_<key>.dat.
-	   Deutsche Bank Bank-ID: CustomerID is often empty – fall back to BankUserID. :)
+	   Deutsche Bank: CustomerID oft leer – Fallback auf UserID. :)
+	let $bank-user-id := banking:as-string((
+		$online/Auth/UserID[normalize-space(.) != ''],
+		$online/Auth/BankUserID[normalize-space(.) != ''],
+		$detail/BankUserID[normalize-space(.) != ''],
+		$detail/UserID[normalize-space(.) != '']
+	)[1])
+	let $customer-id := banking:as-string((
+		$online/Auth/CustomerID[normalize-space(.) != ''],
+		$detail/CustomerID[normalize-space(.) != '']
+	)[1])
 	let $account-key-id :=
-		if (normalize-space(banking:as-string($detail/CustomerID)) != '') then banking:as-string($detail/CustomerID)
-		else if (normalize-space(banking:as-string($detail/BankUserID)) != '') then banking:as-string($detail/BankUserID)
+		if (normalize-space($customer-id) != '') then $customer-id
+		else if (normalize-space($bank-user-id) != '') then $bank-user-id
 		else $bank-account
 	let $account-key := $account-key-id || '_' || $bank-account
 	let $passport := banking:passport-path($bank, $account-key)
@@ -652,9 +899,7 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 	let $blz := xs:long(banking:as-string($detail/BLZ))
 	let $bic := banking:as-string($detail/BIC)
 	let $iban := banking:as-string($detail/IBAN)
-	let $ktnr := xs:long(banking:as-string($detail/KTNR))
-	let $bank-user-id := banking:as-string($detail/BankUserID)
-	let $customer-id := banking:as-string($detail/CustomerID)
+	let $ktnr := banking:fints-account-number($bank)
 	let $auth-type := xs:integer(banking:as-string($online/Auth/@type))
 	let $pin := banking:as-string($online/Auth/PIN)
 	let $message-in-url := banking:as-string($online/MessageIn/@url)
@@ -666,21 +911,16 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 		else
 			let $authHeader := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
 			
+			(: Genau ein Init-Versuch pro API-Aufruf: kein automatischer Retry, um Sperr-Risiko zu vermeiden. :)
 			let $bank-statement-init := banking:hbci-initialize($account-key, $port, $blz, $bic, $iban, $ktnr, $bank-user-id, $customer-id, $secret, $auth-type, $pin, $message-in-url, $message-out-url, $authHeader, $passport, $mode-eff)
 			let $init-text := banking:as-string($bank-statement-init)
-			(: Defensive: older hbci4java builds returned "already exist" for stale sessions. :)
-			let $bank-statement-init :=
-				if (contains($init-text, 'already exist')) then
-					let $closed := hbci4java:close($account-key)
-					return banking:hbci-initialize($account-key, $port, $blz, $bic, $iban, $ktnr, $bank-user-id, $customer-id, $secret, $auth-type, $pin, $message-in-url, $message-out-url, $authHeader, $passport, $mode-eff)
-				else
-					$bank-statement-init
-			let $init-text := banking:as-string($bank-statement-init)
 			return
+				let $hbci-version := banking:hbci-module-version()
+				return
 				if (contains($init-text, 'SCA_REQUIRED')) then
 					let $closed := try { hbci4java:close($account-key) } catch * { () }
 					return
-						<error code="SCA_REQUIRED" mode="{$mode-eff}" passport="{$passport}">
+						<error code="SCA_REQUIRED" mode="{$mode-eff}" passport="{$passport}" hbci-module="{$hbci-version}" fints-account="{$ktnr}">
 							<bank-statement-init>{$init-text}</bank-statement-init>
 						</error>
 				else if (contains($init-text, 'unerwarteter Fehler')
@@ -689,7 +929,7 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 					or contains($init-text, 'already exist')) then
 					let $closed := try { hbci4java:close($account-key) } catch * { () }
 					return
-						<error url="hbci4java:initialize" passport="{$passport}" mode="{$mode-eff}">
+						<error url="hbci4java:initialize" passport="{$passport}" mode="{$mode-eff}" hbci-module="{$hbci-version}" fints-account="{$ktnr}">
 							<bank-statement-init>{$init-text}</bank-statement-init>
 						</error>
 				else
@@ -719,13 +959,13 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 								$bank-statement
 							)
 						else if (contains(string($bank-statement-text), 'SCA_REQUIRED')) then
-							<error code="SCA_REQUIRED" mode="{$mode-eff}" passport="{$passport}">
+							<error code="SCA_REQUIRED" mode="{$mode-eff}" passport="{$passport}" hbci-module="{$hbci-version}" fints-account="{$ktnr}">
 								<bank-statement-init>{$bank-statement-init}</bank-statement-init>
 								<bank-statement-text>{$bank-statement-text}</bank-statement-text>
 								<bank-statement-close>{$bank-statement-close}</bank-statement-close>
 							</error>
 						else
-							<error url="{concat('hbci4java:getTransactions(',$account-key,',',$start,',',$end,')')}" passport="{$passport}" mode="{$mode-eff}">
+							<error url="{concat('hbci4java:getTransactions(',$account-key,',',$start,',',$end,')')}" passport="{$passport}" mode="{$mode-eff}" hbci-module="{$hbci-version}" fints-account="{$ktnr}">
 								<bank-statement-init>{$bank-statement-init}</bank-statement-init>
 								<bank-statement-text>{$bank-statement-text}</bank-statement-text>
 								<bank-statement-close>{$bank-statement-close}</bank-statement-close>
@@ -733,11 +973,30 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 };
 
 
-declare function local:mergeOnlineBanking($incoming as element(OnlineBanking)?, $stored as element(OnlineBanking)?) as element(OnlineBanking)? {
+declare function local:mergeOnlineBanking($incoming as element(OnlineBanking)?, $stored as element(OnlineBanking)?, $legacy-detail as element()?) as element(OnlineBanking)? {
 	if (empty($incoming) or empty($incoming/*)) then
 		$stored
 	else if (empty($stored) or empty($stored/*)) then
-		$incoming
+		(: Incoming ohne Stored: Auth-IDs ggf. aus Legacy-Detail übernehmen. :)
+		let $auth-type := if (normalize-space(string($incoming/Auth/@type)) != '') then string($incoming/Auth/@type) else '901'
+		let $user-id :=
+			if (exists($incoming/Auth/UserID)) then string($incoming/Auth/UserID)
+			else if (exists($incoming/Auth/BankUserID)) then string($incoming/Auth/BankUserID)
+			else banking:as-string(($legacy-detail/BankUserID, $legacy-detail/UserID)[1])
+		let $customer-id :=
+			if (exists($incoming/Auth/CustomerID)) then string($incoming/Auth/CustomerID)
+			else banking:as-string($legacy-detail/CustomerID)
+		let $pin := string($incoming/Auth/PIN)
+		return
+			<OnlineBanking>
+				{$incoming/@*[not(name() = ('hbci-module', 'fints-account'))]}
+				<Auth type="{$auth-type}">
+					<UserID>{$user-id}</UserID>
+					<CustomerID>{$customer-id}</CustomerID>
+					<PIN>{$pin}</PIN>
+				</Auth>
+				{$incoming/*[not(self::Auth)]}
+			</OnlineBanking>
 	else
 		let $pin-raw := normalize-space(string($incoming/Auth/PIN))
 		(: Leer oder nur Sternchen (Maske aus GET /detail) → hinterlegte PIN behalten. :)
@@ -746,10 +1005,21 @@ declare function local:mergeOnlineBanking($incoming as element(OnlineBanking)?, 
 			if (normalize-space(string($incoming/Auth/@type)) != '') then string($incoming/Auth/@type)
 			else string($stored/Auth/@type)
 		let $pin := if ($keep-pin) then string($stored/Auth/PIN) else $pin-raw
+		let $user-id :=
+			if (exists($incoming/Auth/UserID)) then string($incoming/Auth/UserID)
+			else if (exists($incoming/Auth/BankUserID)) then string($incoming/Auth/BankUserID)
+			else if (exists($stored/Auth/(UserID|BankUserID))) then string(($stored/Auth/UserID, $stored/Auth/BankUserID)[1])
+			else banking:as-string(($legacy-detail/BankUserID, $legacy-detail/UserID)[1])
+		let $customer-id :=
+			if (exists($incoming/Auth/CustomerID)) then string($incoming/Auth/CustomerID)
+			else if (exists($stored/Auth/CustomerID)) then string($stored/Auth/CustomerID)
+			else banking:as-string($legacy-detail/CustomerID)
 		return
 			<OnlineBanking>
-				{$incoming/@*}
+				{$incoming/@*[not(name() = ('hbci-module', 'fints-account'))]}
 				<Auth type="{$auth-type}">
+					<UserID>{$user-id}</UserID>
+					<CustomerID>{$customer-id}</CustomerID>
 					<PIN>{$pin}</PIN>
 				</Auth>
 				{$incoming/*[not(self::Auth)]}
@@ -768,11 +1038,12 @@ declare function banking:storeBankAccount ($home-data as xs:string, $tenant as x
 	let $stored := collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account-id]
 	let $root := if ($bank-account/self::BankAccount) then $bank-account else $bank-account/BankAccount
 	let $incoming := $root/BankAccountDetail
-	let $online := local:mergeOnlineBanking($incoming/OnlineBanking, $stored/BankAccountDetail/OnlineBanking)
+	(: Legacy BankUserID/CustomerID unter Detail → Auth; nicht mehr im Schema unter Detail. :)
+	let $online := local:mergeOnlineBanking($incoming/OnlineBanking, $stored/BankAccountDetail/OnlineBanking, $incoming)
 	let $detail :=
 		<BankAccountDetail>
 			{$incoming/@*}
-			{$incoming/*[not(self::OnlineBanking or self::Notes)]}
+			{$incoming/*[not(self::OnlineBanking or self::Notes or self::BankUserID or self::CustomerID or self::UserID)]}
 			{$online}
 			{
 				if (exists($incoming/Notes)) then $incoming/Notes
@@ -1081,29 +1352,40 @@ declare function banking:getPeriodicPayment ($home-data as xs:string, $tenant as
 };
 
 declare function banking:transferViaFinTS ($home-data as xs:string, $tenant as xs:string, $year as xs:integer, $bank-account-id as xs:string, $RecipientCountry as xs:string, $RecipientBic as xs:string, $RecipientIban as xs:string, $RecipientName as xs:string, $Date as xs:date, $CurrencyAmount as xs:double, $CurrencyUnit as xs:string, $UsageText as xs:string) {
-	let $collection := $home-data||'/'||$tenant||'/'||$year
 	let $bank-account := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto eq $bank-account-id])[1]
+	let $_ := banking:require-procedure($bank-account, 'HKCCS', 'SEPA-Überweisung')
 	let $detail := $bank-account/BankAccountDetail
 	let $online := $detail/OnlineBanking
+	let $bank-user-id := banking:as-string((
+		$online/Auth/UserID[normalize-space(.) != ''],
+		$online/Auth/BankUserID[normalize-space(.) != ''],
+		$detail/BankUserID[normalize-space(.) != ''],
+		$detail/UserID[normalize-space(.) != '']
+	)[1])
+	let $customer-id := banking:as-string((
+		$online/Auth/CustomerID[normalize-space(.) != ''],
+		$detail/CustomerID[normalize-space(.) != '']
+	)[1])
 	let $account-key-id :=
-		if (normalize-space(banking:as-string($detail/CustomerID)) != '') then banking:as-string($detail/CustomerID)
-		else if (normalize-space(banking:as-string($detail/BankUserID)) != '') then banking:as-string($detail/BankUserID)
+		if (normalize-space($customer-id) != '') then $customer-id
+		else if (normalize-space($bank-user-id) != '') then $bank-user-id
 		else $bank-account-id
 	let $account-key := $account-key-id || '_' || $bank-account-id
-	let $passport := banking:passport-path($bank-account, $account-key)
+	let $passport := banking:passport-path($bank-account, $account-key-id)
 	let $secret := banking:passport-secret($bank-account)
 	let $authHeader := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
+	let $blz-raw := banking:as-string($detail/BLZ)
 	let $bank-statement-init := banking:hbci-initialize(
 		$account-key,
 		if (banking:as-string($online/Port) castable as xs:integer) then xs:integer(banking:as-string($online/Port)) else 443,
-		xs:long(banking:as-string($detail/BLZ)),
+		if ($blz-raw castable as xs:long) then xs:long($blz-raw) else 0,
 		banking:as-string($detail/BIC),
 		banking:as-string($detail/IBAN),
-		xs:long(banking:as-string($detail/KTNR)),
-		banking:as-string($detail/BankUserID),
-		banking:as-string($detail/CustomerID),
+		banking:fints-account-number($bank-account),
+		$bank-user-id,
+		$customer-id,
 		$secret,
-		xs:integer(banking:as-string($online/Auth/@type)),
+		if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type)) else 901,
 		banking:as-string($online/Auth/PIN),
 		banking:as-string($online/MessageIn/@url),
 		banking:as-string($online/MessageOut/@url),
@@ -1111,15 +1393,165 @@ declare function banking:transferViaFinTS ($home-data as xs:string, $tenant as x
 		$passport,
 		"interactive"
 	)
-	let $bank-statement-bankTransfer := hbci4java:arangeBankTransfer($account-key, $RecipientCountry, $RecipientBic, $RecipientIban, $RecipientName, $Date, $CurrencyAmount, $CurrencyUnit, $UsageText)
-	let $bank-statement-close := hbci4java:close($account-key)
+	let $init-text := banking:as-string($bank-statement-init)
 	return
-		<result>
-			<init>{banking:as-string($bank-statement-init)}</init>
-			<transfer>{banking:as-string($bank-statement-bankTransfer)}</transfer>
-			<close>{banking:as-string($bank-statement-close)}</close>
-			<passport>{$passport}</passport>
-		</result>
+		if (contains($init-text, 'SCA_REQUIRED')) then
+			let $closed := try { hbci4java:close($account-key) } catch * { () }
+			return
+				<result sca="true">
+					<error code="SCA_REQUIRED">{$init-text}</error>
+					<passport>{$passport}</passport>
+				</result>
+		else
+			let $bank-statement-bankTransfer := banking:hbci-arange-bank-transfer($account-key, $RecipientCountry, $RecipientBic, $RecipientIban, $RecipientName, $Date, $CurrencyAmount, $CurrencyUnit, $UsageText)
+			let $transfer-text := banking:as-string($bank-statement-bankTransfer)
+			let $bank-statement-close := try { hbci4java:close($account-key) } catch * { () }
+			return
+				<result sca="{contains($transfer-text, 'SCA_REQUIRED')}">
+					<init>{$init-text}</init>
+					<transfer>{$transfer-text}</transfer>
+					<close>{banking:as-string($bank-statement-close)}</close>
+					<passport>{$passport}</passport>
+					{
+						if (contains($transfer-text, 'SCA_REQUIRED')) then
+							<error code="SCA_REQUIRED">{$transfer-text}</error>
+						else ()
+					}
+				</result>
+};
+
+(: SEPA-Lastschrift (HKDSE / LastSEPA) :)
+declare function banking:directDebitViaFinTS (
+	$home-data as xs:string, $tenant as xs:string, $year as xs:integer, $bank-account-id as xs:string,
+	$DebtorCountry as xs:string, $DebtorBic as xs:string, $DebtorIban as xs:string, $DebtorName as xs:string,
+	$Date as xs:date, $CurrencyAmount as xs:double, $CurrencyUnit as xs:string, $UsageText as xs:string,
+	$MandateId as xs:string, $MandateDate as xs:date, $CreditorId as xs:string
+) {
+	let $bank-account := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto eq $bank-account-id])[1]
+	let $_ := banking:require-procedure($bank-account, 'HKDSE', 'SEPA-Bankeinzug')
+	let $detail := $bank-account/BankAccountDetail
+	let $online := $detail/OnlineBanking
+	let $bank-user-id := banking:as-string((
+		$online/Auth/UserID[normalize-space(.) != ''],
+		$online/Auth/BankUserID[normalize-space(.) != ''],
+		$detail/BankUserID[normalize-space(.) != ''],
+		$detail/UserID[normalize-space(.) != '']
+	)[1])
+	let $customer-id := banking:as-string((
+		$online/Auth/CustomerID[normalize-space(.) != ''],
+		$detail/CustomerID[normalize-space(.) != '']
+	)[1])
+	let $account-key-id :=
+		if (normalize-space($customer-id) != '') then $customer-id
+		else if (normalize-space($bank-user-id) != '') then $bank-user-id
+		else $bank-account-id
+	let $account-key := $account-key-id || '_' || $bank-account-id
+	let $passport := banking:passport-path($bank-account, $account-key-id)
+	let $secret := banking:passport-secret($bank-account)
+	let $authHeader := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
+	let $blz-raw := banking:as-string($detail/BLZ)
+	let $init := banking:hbci-initialize(
+		$account-key,
+		if (banking:as-string($online/Port) castable as xs:integer) then xs:integer(banking:as-string($online/Port)) else 443,
+		if ($blz-raw castable as xs:long) then xs:long($blz-raw) else 0,
+		banking:as-string($detail/BIC),
+		banking:as-string($detail/IBAN),
+		banking:fints-account-number($bank-account),
+		$bank-user-id,
+		$customer-id,
+		$secret,
+		if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type)) else 901,
+		banking:as-string($online/Auth/PIN),
+		banking:as-string($online/MessageIn/@url),
+		banking:as-string($online/MessageOut/@url),
+		$authHeader,
+		$passport,
+		"interactive"
+	)
+	let $init-text := banking:as-string($init)
+	return
+		if (contains($init-text, 'SCA_REQUIRED')) then
+			let $closed := try { hbci4java:close($account-key) } catch * { () }
+			return <result sca="true"><error code="SCA_REQUIRED">{$init-text}</error></result>
+		else
+			let $job := banking:hbci-arange-direct-debit($account-key, $DebtorCountry, $DebtorBic, $DebtorIban, $DebtorName, $Date, $CurrencyAmount, $CurrencyUnit, $UsageText, $MandateId, $MandateDate, $CreditorId)
+			let $job-text := banking:as-string($job)
+			let $closed := try { hbci4java:close($account-key) } catch * { () }
+			return
+				<result sca="{contains($job-text, 'SCA_REQUIRED')}">
+					<init>{$init-text}</init>
+					<transfer>{$job-text}</transfer>
+					{ if (contains($job-text, 'SCA_REQUIRED')) then <error code="SCA_REQUIRED">{$job-text}</error> else () }
+				</result>
+};
+
+(: Interner Übertrag HKCUM / UmbSEPA zwischen eigenen Konten derselben Bank :)
+declare function banking:internalTransferViaFinTS (
+	$home-data as xs:string, $tenant as xs:string, $year as xs:integer,
+	$source-kto as xs:string, $dest-kto as xs:string,
+	$Date as xs:date, $CurrencyAmount as xs:double, $CurrencyUnit as xs:string, $UsageText as xs:string
+) {
+	let $source := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto eq $source-kto])[1]
+	let $dest := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto eq $dest-kto])[1]
+	let $_ := banking:require-procedure($source, 'HKCUM', 'Interner Kontoübertrag')
+	let $detail := $source/BankAccountDetail
+	let $online := $detail/OnlineBanking
+	let $dest-detail := $dest/BankAccountDetail
+	let $bank-user-id := banking:as-string((
+		$online/Auth/UserID[normalize-space(.) != ''],
+		$online/Auth/BankUserID[normalize-space(.) != ''],
+		$detail/BankUserID[normalize-space(.) != ''],
+		$detail/UserID[normalize-space(.) != '']
+	)[1])
+	let $customer-id := banking:as-string((
+		$online/Auth/CustomerID[normalize-space(.) != ''],
+		$detail/CustomerID[normalize-space(.) != '']
+	)[1])
+	let $account-key-id :=
+		if (normalize-space($customer-id) != '') then $customer-id
+		else if (normalize-space($bank-user-id) != '') then $bank-user-id
+		else $source-kto
+	let $account-key := $account-key-id || '_' || $source-kto
+	let $passport := banking:passport-path($source, $account-key-id)
+	let $secret := banking:passport-secret($source)
+	let $authHeader := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
+	let $blz-raw := banking:as-string($detail/BLZ)
+	let $init := banking:hbci-initialize(
+		$account-key,
+		if (banking:as-string($online/Port) castable as xs:integer) then xs:integer(banking:as-string($online/Port)) else 443,
+		if ($blz-raw castable as xs:long) then xs:long($blz-raw) else 0,
+		banking:as-string($detail/BIC),
+		banking:as-string($detail/IBAN),
+		banking:fints-account-number($source),
+		$bank-user-id,
+		$customer-id,
+		$secret,
+		if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type)) else 901,
+		banking:as-string($online/Auth/PIN),
+		banking:as-string($online/MessageIn/@url),
+		banking:as-string($online/MessageOut/@url),
+		$authHeader,
+		$passport,
+		"interactive"
+	)
+	let $init-text := banking:as-string($init)
+	return
+		if (contains($init-text, 'SCA_REQUIRED')) then
+			let $closed := try { hbci4java:close($account-key) } catch * { () }
+			return <result sca="true"><error code="SCA_REQUIRED">{$init-text}</error></result>
+		else
+			let $dest-iban := banking:as-string($dest-detail/IBAN)
+			let $dest-bic := banking:as-string($dest-detail/BIC)
+			let $dest-name := banking:as-string(($dest-detail/CustomerName, $dest-detail/AccountName, $dest-kto)[1])
+			let $job := banking:hbci-arange-internal-transfer($account-key, 'DE', $dest-bic, $dest-iban, $dest-name, $Date, $CurrencyAmount, $CurrencyUnit, $UsageText)
+			let $job-text := banking:as-string($job)
+			let $closed := try { hbci4java:close($account-key) } catch * { () }
+			return
+				<result sca="{contains($job-text, 'SCA_REQUIRED')}">
+					<init>{$init-text}</init>
+					<transfer>{$job-text}</transfer>
+					{ if (contains($job-text, 'SCA_REQUIRED')) then <error code="SCA_REQUIRED">{$job-text}</error> else () }
+				</result>
 };
 
 declare function banking:createPeriodicPayments ($home-data as xs:string, $tenant as xs:string, $year as xs:integer, $bank-account-id as xs:string) {
