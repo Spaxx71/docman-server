@@ -659,7 +659,7 @@ declare
     %output:method("xml")
     %output:media-type("text/xml")
 function dmbank:fintsProbeXml($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string, $body) {
-	(: PIN unverändert aus Request (CDATA/Text); kein Entity-Unescape nötig. :)
+	(: PIN/AuthType unverändert aus Request (CDATA/Text); kein Entity-Unescape nötig. :)
 	let $parsed :=
 		try {
 			if ($body instance of document-node()) then $body
@@ -669,7 +669,10 @@ function dmbank:fintsProbeXml($user as xs:string*, $tenant as xs:string, $year a
 	let $pin :=
 		if (exists($parsed)) then normalize-space(string(($parsed//PIN)[1]))
 		else ""
-	return banking:fints-probe($main:home-data, $tenant, $bank-account, $year, $pin)
+	let $auth-type :=
+		if (exists($parsed)) then normalize-space(string(($parsed//AuthType)[1]))
+		else ""
+	return banking:fints-probe($main:home-data, $tenant, $bank-account, $year, $pin, $auth-type)
 };
 
 declare

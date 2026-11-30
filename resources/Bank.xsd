@@ -57,21 +57,29 @@
                         </xs:attribute>
                       </xs:complexType>
                     </xs:element>
-                    <!-- FinTS-Kontonummer als exakter String (kein Zero-Pad-Fallback auf KTNR/@kto) -->
-                    <xs:element name="AccountNumber" type="xs:string"/>
-                    <xs:element name="Hostname" type="xs:string"/>
-                    <xs:element name="Port" type="xs:positiveInteger"/>
-                    <xs:element name="MessageIn">
+                    <!-- FinTS-Kontonummer: optional im Schema; Pflicht erst bei FinTS-Nutzung (UI/API). -->
+                    <xs:element name="AccountNumber" minOccurs="0">
+                      <xs:complexType>
+                        <xs:simpleContent>
+                          <xs:extension base="xs:string">
+                            <xs:attribute name="length" type="xs:positiveInteger" use="optional"/>
+                          </xs:extension>
+                        </xs:simpleContent>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="Hostname" type="xs:string" minOccurs="0"/>
+                    <xs:element name="Port" type="xs:positiveInteger" minOccurs="0"/>
+                    <xs:element name="MessageIn" minOccurs="0">
                       <xs:complexType>
                         <xs:attribute name="url" type="xs:anyURI"/>
                       </xs:complexType>
                     </xs:element>
-                    <xs:element name="MessageOut">
+                    <xs:element name="MessageOut" minOccurs="0">
                       <xs:complexType>
                         <xs:attribute name="url" type="xs:anyURI"/>
                       </xs:complexType>
                     </xs:element>
-                    <xs:element name="Passport">
+                    <xs:element name="Passport" minOccurs="0">
                       <xs:complexType>
                         <xs:attribute name="url" type="xs:anyURI"/>
                       </xs:complexType>
@@ -167,6 +175,12 @@
                 </xs:complexType>
               </xs:element>
               <xs:element name="Usage" type="xs:string" minOccurs="0"/>
+              <!-- FinTS: buchung.text – bankinterne Buchungsart-Beschreibung (gvcode!=999) -->
+              <xs:element name="Text" type="xs:string" minOccurs="0" maxOccurs="1"/>
+              <!-- FinTS: Purpose-Code (optional) -->
+              <xs:element name="PurposeCode" type="xs:string" minOccurs="0" maxOccurs="1"/>
+              <!-- FinTS: Rohzusatzinfos wenn gvcode=999 -->
+              <xs:element name="Additional" type="xs:string" minOccurs="0" maxOccurs="1"/>
               <xs:element name="IBAN" type="xs:string" minOccurs="0" maxOccurs="1"/>
               <xs:element name="BIC" type="xs:string" minOccurs="0" maxOccurs="1"/>
               <!-- FinTS kann type="MREF" setzen -->

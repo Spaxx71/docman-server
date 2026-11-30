@@ -51,16 +51,15 @@ function dmmessage:getMessage($user as xs:string*, $tenant as xs:string, $messag
 	let $filename := concat('hbci_',$message-id,'_send.dm.xml')
 	let $data := doc(concat($main:home-data,'/',$filename))
 
-	let $timeout := for $i in (1 to 60)
+	(: Bis 90s auf TAN/App-Freigabe warten (DKB-App braucht oft länger). :)
+	let $timeout := for $i in (1 to 90)
 		let $data := doc(concat($main:home-data,'/',$filename))
-		let $timeout := if (exists($data/Message)) then
-				()
-			else 
-				util:wait(1000)
 		return
-			()
-			
-	let $data := "" || doc(concat($main:home-data,'/',$filename))/Message/text()
+			if (exists($data/Message) and normalize-space(string($data/Message)) != '') then
+				()
+			else
+				util:wait(1000)
+	let $data := normalize-space("" || doc(concat($main:home-data,'/',$filename))/Message/string())
 	return 
 		if ($data != '') then
 			let $reset := xmldb:store($main:home-data, $filename, <null_resource/>)
@@ -111,15 +110,26 @@ function dmmessage:putMessage($user as xs:string*, $tenant as xs:string, $messag
 			case xs:string return $body
 			case node() return serialize($body)
 			default return string($body)
-	let $type :=
-		if (contains($text, '<Challenge type="flicker"')) then 'flicker'
-		else if (contains($text, '<Challenge type="qr"')) then 'qr'
-		else if (contains($text, '<Challenge type="photo"')) then 'photo'
-		else if (contains($text, '<Challenge')) then 'challenge'
-		else 'text'
-	let $add := update insert <Message timestamp="{current-dateTime()}" type="{$type}">{$text}</Message> into $doc/Messages
 	return
-		"Message accepted"
+		if (normalize-space($text) = '') then
+			"Empty message ignored"
+		else
+			let $type :=
+				if (contains($text, 'type="flicker"') or contains($text, "type='flicker'")) then 'flicker'
+				else if (contains($text, 'type="qr"') or contains($text, "type='qr'")) then 'qr'
+				else if (contains($text, 'type="photo"') or contains($text, "type='photo'")) then 'photo'
+				else if (contains($text, 'type="decoupled"') or contains($text, "type='decoupled'")) then 'decoupled'
+				else if (contains($text, '<Challenge')) then 'challenge'
+				else 'text'
+			(: Immer als Textknoten speichern, damit Challenge-XML in string($message) erhalten bleibt. :)
+			let $node := element Message {
+				attribute timestamp { current-dateTime() },
+				attribute type { $type },
+				text { $text }
+			}
+			let $add := update insert $node into $doc/Messages
+			return
+				"Message accepted"
 };
 
 

@@ -85,6 +85,12 @@ declare function banking:as-string($value) as xs:string {
 	string-join($value ! string(.), '')
 };
 
+(: FinTS-Host: Schema strippen, Pfad behalten. "https://fints.dkb.de/fints" → "fints.dkb.de/fints" :)
+declare function banking:normalize-fints-host($raw as xs:string?) as xs:string {
+	let $s := normalize-space(string(($raw, "")[1]))
+	return replace($s, "^https?://", "", "i")
+};
+
 (: Loaded hbci4java XAR version (empty if module missing). :)
 declare function banking:hbci-module-version() as xs:string {
 	let $fn := function-lookup(xs:QName("hbci4java:version"), 0)
@@ -103,12 +109,33 @@ declare function banking:fints-account-number($bank as element(BankAccount)?) as
 			$acc
 };
 
+(: Highlevel-Jobnamen (hbci4java) ↔ Lowlevel-Segmente (HK*). :)
+declare function banking:procedure-aliases($code as xs:string) as xs:string+ {
+	let $c := $code
+	return
+		if ($c = ("HKCCS", "UebSEPA")) then ("HKCCS", "UebSEPA")
+		else if ($c = ("HKDSE", "LastSEPA")) then ("HKDSE", "LastSEPA")
+		else if ($c = ("HKCUM", "UmbSEPA")) then ("HKCUM", "UmbSEPA")
+		else if ($c = ("HKKAZ", "KUmsZeit", "KUmsAll", "KUmsZeitCamt", "HKCAZ")) then ("HKKAZ", "HKCAZ", "KUmsZeit", "KUmsAll", "KUmsZeitCamt")
+		else if ($c = ("HKDSN", "LastB2BSEPA")) then ("HKDSN", "LastB2BSEPA")
+		else if ($c = ("HKCCM", "SammelUebSEPA")) then ("HKCCM", "SammelUebSEPA")
+		else if ($c = ("HKCSE", "SammelLastSEPA")) then ("HKCSE", "SammelLastSEPA")
+		else if ($c = ("HKSAL", "Saldo", "SaldoReq")) then ("HKSAL", "Saldo", "SaldoReq")
+		else if ($c = ("HKIPP", "HKTAN", "TAN2Step")) then ("HKIPP", "HKTAN", "TAN2Step")
+		else if ($c = ("HKSPA", "SEPAInfo")) then ("HKSPA", "SEPAInfo")
+		else $c
+};
+
 (: Geschäftsvorfall in der Bankverbindung freigeschaltet? :)
 declare function banking:procedure-enabled($bank as element(BankAccount)?, $code as xs:string) as xs:boolean {
-	exists($bank/BankAccountDetail/OnlineBanking/Procedures/Procedure[
-		upper-case(@code) = upper-case($code)
-		and (@enabled = 'true' or @enabled = '1')
-	])
+	let $wanted :=
+		for $alias in banking:procedure-aliases($code)
+		return upper-case($alias)
+	return
+		exists($bank/BankAccountDetail/OnlineBanking/Procedures/Procedure[
+			upper-case(@code) = $wanted
+			and (@enabled = 'true' or @enabled = '1')
+		])
 };
 
 declare function banking:require-procedure($bank as element(BankAccount)?, $code as xs:string, $label as xs:string) {
@@ -211,6 +238,17 @@ declare function banking:fints-probe(
 	$bank-account as xs:string,
 	$year as xs:integer,
 	$pin-override as xs:string?
+) as item()* {
+	banking:fints-probe($home-data, $tenant, $bank-account, $year, $pin-override, ())
+};
+
+declare function banking:fints-probe(
+	$home-data as xs:string,
+	$tenant as xs:string,
+	$bank-account as xs:string,
+	$year as xs:integer,
+	$pin-override as xs:string?,
+	$auth-type-override as xs:string?
 ) {
 	let $bank := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account])[1]
 	let $detail := $bank/BankAccountDetail
@@ -225,9 +263,10 @@ declare function banking:fints-probe(
 		$online/Auth/CustomerID[normalize-space(.) != ''],
 		$detail/CustomerID[normalize-space(.) != '']
 	)[1])
+	(: CustomerID darf leer bleiben — kein Fallback auf UserID. Session-Key weiter über UserID. :)
 	let $account-key-id :=
-		if (normalize-space($customer-id) != '') then $customer-id
-		else if (normalize-space($bank-user-id) != '') then $bank-user-id
+		if (normalize-space($bank-user-id) != '') then $bank-user-id
+		else if (normalize-space($customer-id) != '') then $customer-id
 		else $bank-account
 	let $account-key := 'probe_' || $account-key-id || '_' || $bank-account
 	let $passport := banking:passport-path($bank, $account-key-id)
@@ -237,8 +276,10 @@ declare function banking:fints-probe(
 	let $bic := banking:as-string($detail/BIC)
 	let $iban := banking:as-string($detail/IBAN)
 	let $ktnr := normalize-space(string($online/AccountNumber))
+	let $auth-override := normalize-space(string($auth-type-override))
 	let $auth-type :=
-		if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type))
+		if ($auth-override castable as xs:integer) then xs:integer($auth-override)
+		else if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type))
 		else 901
 	let $stored-pin := banking:as-string($online/Auth/PIN)
 	let $pin-raw := normalize-space(string($pin-override))
@@ -246,40 +287,44 @@ declare function banking:fints-probe(
 		if ($pin-raw != '' and not(matches($pin-raw, '^\*+$'))) then $pin-raw
 		else if ($stored-pin != '' and not(matches($stored-pin, '^\*+$'))) then $stored-pin
 		else ''
-	let $hostname := banking:as-string($online/Hostname)
-	let $probe-fn := function-lookup(xs:QName("hbci4java:probe"), 15)
+	let $hostname := banking:normalize-fints-host(banking:as-string($online/Hostname))
+	(: Probe immer mit Mandanten-korrekten Message-URLs — gespeicherte URLs koennen falsch sein. :)
+	let $msg-in := 'https://docman.bintellix.com/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/send'
+	let $msg-out := 'https://docman.bintellix.com/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/receive'
+	let $auth-header := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
+	let $hbci-version := banking:hbci-module-version()
+	let $probe18 := function-lookup(xs:QName("hbci4java:probe"), 18)
+	let $probe15 := function-lookup(xs:QName("hbci4java:probe"), 15)
 	return
 		if (not($detail)) then
-			<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="bank">
+			<FinTSProbe hbci-module="{$hbci-version}" status="failed" step="bank">
 				<Error step="bank">Bankkonto nicht gefunden.</Error>
 			</FinTSProbe>
 		else if ($bank-user-id = '') then
-			<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="auth">
+			<FinTSProbe hbci-module="{$hbci-version}" status="failed" step="auth">
 				<Error step="auth">UserID fehlt.</Error>
 			</FinTSProbe>
 		else if ($pin = '') then
-			<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="auth">
+			<FinTSProbe hbci-module="{$hbci-version}" status="failed" step="auth">
 				<Error step="auth">PIN fehlt.</Error>
 			</FinTSProbe>
-		else if (empty($probe-fn)) then
-			<FinTSProbe hbci-module="{banking:hbci-module-version()}" status="failed" step="module">
-				<Error step="module">hbci4java:probe nicht verfuegbar (XAR 0.6.2+ noetig).</Error>
+		else if (empty($probe18)) then
+			(: 0.6.4 und aelter: ConsoleMessageHandler blockiert bei SCA endlos — kein Login-Versuch. :)
+			<FinTSProbe hbci-module="{$hbci-version}" status="failed" step="module">
+				<Error step="module">HBCI-Modul 0.6.6+ mit MessageIn/Out und DKB-App-Freigabe noetig (aktuell JVM={$hbci-version}, probe18 fehlt). Bitte eXist neu starten, damit hbci4java-0.6.6.xar geladen wird.</Error>
+				<MessageIn url="{$msg-in}"/>
+				<MessageOut url="{$msg-out}"/>
 			</FinTSProbe>
 		else
-			let $raw := banking:as-string($probe-fn(
-				$account-key, "DE", $port, $blz, $bic, $iban, $ktnr,
-				$bank-user-id, $customer-id, $secret, $auth-type, $pin,
-				$hostname, $passport, "interactive"
-			))
+			let $raw :=
+				banking:as-string($probe18(
+					$account-key, "DE", $port, $blz, $bic, $iban, $ktnr,
+					$bank-user-id, $customer-id, $secret, $auth-type, $pin,
+					$hostname, $passport, "interactive", $msg-in, $msg-out, $auth-header
+				))
 			let $closed := try { hbci4java:close($account-key) } catch * { () }
 			let $parsed :=
 				try { parse-xml($raw) } catch * { () }
-			let $msg-in :=
-				if (normalize-space(string($online/MessageIn/@url)) != '') then string($online/MessageIn/@url)
-				else 'https://docman.bintellix.com/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/send'
-			let $msg-out :=
-				if (normalize-space(string($online/MessageOut/@url)) != '') then string($online/MessageOut/@url)
-				else 'https://docman.bintellix.com/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/receive'
 			return
 				if (exists($parsed/FinTSProbe)) then
 					let $probe := $parsed/FinTSProbe
@@ -395,7 +440,8 @@ declare function banking:getBankAccountDetail ($home-data as xs:string, $tenant 
 	let $detail := $bank-account/BankAccountDetail
 	let $online := $detail/OnlineBanking
 	let $hbci-version := banking:hbci-module-version()
-	let $fints-account := banking:fints-account-number($bank-account)
+	(: Detail-GET: AccountNumber optional anzeigen; Pflicht erst bei FinTS-Aufrufen (fints-account-number). :)
+	let $fints-account := normalize-space(string($online/AccountNumber))
 	return
 		<BankAccount version="1.0" kto="{$bank-account-id}" hasOnlineBanking="{exists($online/*)}" hbci-module="{$hbci-version}" fints-account="{$fints-account}">
 			<BankAccountDetail>
@@ -873,9 +919,9 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 	let $detail := $bank/BankAccountDetail
 	let $online := $detail/OnlineBanking
 	(: FinTS NEED_USERID / NEED_CUSTOMERID: Auth/UserID bzw. Auth/CustomerID (Legacy: Detail/BankUserID).
-	   Session key must be unique per Docman account; shared CustomerIDs collide otherwise.
-	   Keep filename-safe (no '#') because hbci4j writes passport_<key>.dat.
-	   Deutsche Bank: CustomerID oft leer – Fallback auf UserID. :)
+	   CustomerID darf leer an die Bank gehen (kein UserID-Fallback).
+	   Session-/Passport-Key bevorzugt UserID, sonst CustomerID.
+	   Keep filename-safe (no '#') because hbci4j writes passport_<key>.dat. :)
 	let $bank-user-id := banking:as-string((
 		$online/Auth/UserID[normalize-space(.) != ''],
 		$online/Auth/BankUserID[normalize-space(.) != ''],
@@ -887,8 +933,8 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 		$detail/CustomerID[normalize-space(.) != '']
 	)[1])
 	let $account-key-id :=
-		if (normalize-space($customer-id) != '') then $customer-id
-		else if (normalize-space($bank-user-id) != '') then $bank-user-id
+		if (normalize-space($bank-user-id) != '') then $bank-user-id
+		else if (normalize-space($customer-id) != '') then $customer-id
 		else $bank-account
 	let $account-key := $account-key-id || '_' || $bank-account
 	let $passport := banking:passport-path($bank, $account-key)
