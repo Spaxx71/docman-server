@@ -480,9 +480,10 @@ Content-Disposition: attachment; filename="filename.pdf"
 
 (: 
 	/app/$tenant/2020/index.html
+	/app/$tenant/2020/search.html?q=
 :)
-else if (matches($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(2[0-9]{3})/(index|test)\.(html|xml)')) then
-	let $params := subsequence(analyze-string($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(2[0-9]{3})/(index|test)\.(html|xml)')//fn:group, 1)
+else if (matches($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(2[0-9]{3})/(index|test|search)\.(html|xml)')) then
+	let $params := subsequence(analyze-string($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(2[0-9]{3})/(index|test|search)\.(html|xml)')//fn:group, 1)
 	let $tenant := $params[1]
 	let $year := $params[2]
 	let $function := $params[3]

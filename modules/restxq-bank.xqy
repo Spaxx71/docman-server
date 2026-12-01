@@ -609,30 +609,52 @@ function dmbank:updateViaFinTSJson($user as xs:string*, $tenant as xs:string, $y
     let $min-date := xs:date(concat($year, '-01-01'))
     let $max-date := xs:date(concat($year, '-12-31'))
 
-    let $from-raw := if ($from-input = "") then format-date(current-dateTime()-xs:dayTimeDuration('P90D'), '[Y0000]-[M00]-[D00]') else $from-input
+    let $bank-doc := (collection($main:home-data || '/' || $tenant || '/' || $year)/BankAccount[@kto = $bank-account])[1]
+    let $history-raw := normalize-space(string($bank-doc/BankAccountDetail/OnlineBanking/Parameters/Parameter[@name = 'historyDays']))
+    (: Interactive HTTP-Update: max. 90 Tage — größere Fenster (180/790) laufen in Proxy-Timeouts. :)
+    let $history-wanted :=
+        if ($history-raw castable as xs:integer and xs:integer($history-raw) gt 0)
+        then xs:integer($history-raw)
+        else 90
+    let $history-days := if ($history-wanted gt 90) then 90 else $history-wanted
+    let $history-capped := $history-wanted gt 90
+
     let $till-raw := if ($till-input = "") then format-date(current-dateTime()-xs:dayTimeDuration('P1D'), '[Y0000]-[M00]-[D00]') else $till-input
-
-    let $from := max(($min-date, xs:date($from-raw)))
     let $till := min(($max-date, xs:date($till-raw)))
-
-    let $bank-statement := banking:updateViaFinTS($main:home-data, $tenant, $bank-account, $year, $from, $till, $import='yes')
+    (: from: bei leerem Input vom Till rückwärts (nicht von „heute“), Jahr-Grenzen beachten. :)
+    let $from-raw :=
+        if ($from-input = "") then
+            format-date($till - xs:dayTimeDuration(concat('P', $history-days, 'D')), '[Y0000]-[M00]-[D00]')
+        else
+            $from-input
+    let $from := max(($min-date, xs:date($from-raw)))
 
     return
-        if (string($year) != substring($from, 1, 4) or string($year) != substring($till, 1, 4)) then
+        if (string($year) != substring(string($from), 1, 4) or string($year) != substring(string($till), 1, 4)) then
             <result src="updateviafints">
                 <error>The provided dates must be within the current year "{$year}". Given dates are from={$from} and till={$till}</error>
             </result>
-        else
+        else if ($from gt $till) then
             <result src="updateviafints">
-                <Parameter>
-                    <From>{$from}</From>
-                    <Till>{$till}</Till>
-                    <BankAccount>{$bank-account}</BankAccount>
-                    {(: banking:listAccountingIDs($main:home-data, $tenant, $bank-account, $year) :)}
-                </Parameter>
-                {(: banking:getBankAccount($main:home-data, $tenant, $bank-account, $year) :)}
-                <FinTS>{$bank-statement}</FinTS>
+                <error>Ungueltiger Zeitraum: from={$from} liegt nach till={$till}.</error>
             </result>
+        else
+            let $bank-statement := banking:updateViaFinTS($main:home-data, $tenant, $bank-account, $year, $from, $till, $import='yes')
+            return
+                <result src="updateviafints">
+                    <Parameter>
+                        <From>{$from}</From>
+                        <Till>{$till}</Till>
+                        <HistoryDays>{$history-days}</HistoryDays>
+                        {
+                            if ($history-capped) then
+                                <HistoryDaysCapped from="{$history-wanted}" to="{$history-days}" reason="interactive-max-90"/>
+                            else ()
+                        }
+                        <BankAccount>{$bank-account}</BankAccount>
+                    </Parameter>
+                    <FinTS>{$bank-statement}</FinTS>
+                </result>
 };
 
 declare

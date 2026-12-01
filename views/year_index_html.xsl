@@ -19,7 +19,7 @@
 
 				<div style="float:left; width:auto; padding-right:1rem;">
 					<h3>
-						<a href="{$home-web-gui||'/'||$tenant||'/'||$year||'/process/search.html'}">Dokumentenablage</a>
+						<a href="{$home-web-gui||'/'||$tenant||'/'||$year||'/search.html'}">Dokumentenablage</a>
 					</h3>
 					<ul>
 						<xsl:for-each select="//Binders/Binder">
@@ -112,6 +112,18 @@
 				</div>
 
 				<div style="float:right; width:max-content; max-width:75%; border-left:1rem;">
+					<div style="margin-bottom:1.5rem; padding:0.75rem 1rem; background:#e5edf1; border:1px solid #c8dadf;">
+						<h3 style="margin-top:0;">Suche <xsl:value-of select="$year"/></h3>
+						<p style="margin:0.25rem 0 0.75rem; color:#666; font-size:0.95rem;">
+							Über Vorgänge, Transfer, Banken und E-Mails (inkl. Document Intelligence / Mail-Inhalt).
+						</p>
+						<form method="get" action="{$home-web-gui}/{$tenant}/{$year}/search.html">
+							<input type="search" name="q" placeholder="Suchbegriff…" style="min-width:16rem; padding:0.4rem; margin-right:0.5rem;"/>
+							<input type="hidden" name="scope" value="all"/>
+							<button type="submit">Suchen</button>
+						</form>
+					</div>
+
 					<h3>Dashboard</h3>
 					<xsl:apply-templates select="result/Dashboard"/>
 					<br/>

@@ -99,6 +99,23 @@ declare function banking:hbci-module-version() as xs:string {
 		else ""
 };
 
+(: OnlineBanking aktiv? @enabled="false" pausiert FinTS; fehlend/true = an (wenn Inhalt da). :)
+declare function banking:online-enabled($bank as element(BankAccount)?) as xs:boolean {
+	let $online := $bank/BankAccountDetail/OnlineBanking
+	return
+		exists($online/(Auth|Hostname|AccountNumber|MessageIn|MessageOut|Passport|Procedures|Parameters))
+		and not(string($online/@enabled) = 'false')
+};
+
+declare function banking:require-online-enabled($bank as element(BankAccount)?) {
+	if (banking:online-enabled($bank)) then ()
+	else
+		error(
+			xs:QName('docman:OnlineBankingDisabled'),
+			'Online-Banking ist für dieses Konto deaktiviert (OnlineBanking/@enabled=false).'
+		)
+};
+
 (: FinTS-Kontonummer: Pflicht-String OnlineBanking/AccountNumber, kein Fallback auf KTNR/@kto. :)
 declare function banking:fints-account-number($bank as element(BankAccount)?) as xs:string {
 	let $acc := normalize-space(string($bank/BankAccountDetail/OnlineBanking/AccountNumber))
@@ -294,7 +311,6 @@ declare function banking:fints-probe(
 	let $auth-header := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
 	let $hbci-version := banking:hbci-module-version()
 	let $probe18 := function-lookup(xs:QName("hbci4java:probe"), 18)
-	let $probe15 := function-lookup(xs:QName("hbci4java:probe"), 15)
 	return
 		if (not($detail)) then
 			<FinTSProbe hbci-module="{$hbci-version}" status="failed" step="bank">
@@ -309,9 +325,9 @@ declare function banking:fints-probe(
 				<Error step="auth">PIN fehlt.</Error>
 			</FinTSProbe>
 		else if (empty($probe18)) then
-			(: 0.6.4 und aelter: ConsoleMessageHandler blockiert bei SCA endlos — kein Login-Versuch. :)
+			(: 0.6.10 und aelter: doppelte probe-Signatur (15+18) → function-lookup(…,18) leer. Ab 0.6.11 nur noch 18-arg. :)
 			<FinTSProbe hbci-module="{$hbci-version}" status="failed" step="module">
-				<Error step="module">HBCI-Modul 0.6.6+ mit MessageIn/Out und DKB-App-Freigabe noetig (aktuell JVM={$hbci-version}, probe18 fehlt). Bitte eXist neu starten, damit hbci4java-0.6.6.xar geladen wird.</Error>
+				<Error step="module">HBCI-Modul 0.6.11+ noetig fuer FinTS-Proof-Report mit MessageIn/Out (aktuell JVM={$hbci-version}, probe18 fehlt). Bitte hbci4java-0.6.11.xar installieren und eXist neu starten.</Error>
 				<MessageIn url="{$msg-in}"/>
 				<MessageOut url="{$msg-out}"/>
 			</FinTSProbe>
@@ -350,6 +366,7 @@ declare function banking:fints-probe(
 								<MessageIn url="{$msg-in}"/>
 								<MessageOut url="{$msg-out}"/>
 								{$probe/SuggestedOnlineBanking/Procedures}
+								{$probe/SuggestedOnlineBanking/Parameters}
 							</SuggestedOnlineBanking>
 						</FinTSProbe>
 				else
@@ -368,7 +385,7 @@ declare function banking:listBankAccounts ($home-data as xs:string, $tenant as x
 			where account:in-year(string($span/@valid-from), string($span/@valid-till), $year)
 			order by $bank-account/BankAccountDetail/AccountNick
 			return
-			<BankAccount kto="{$bank-account/@kto}" year="{$year}" hasOnlineBanking="{exists($bank-account/BankAccountDetail/OnlineBanking/*)}">
+			<BankAccount kto="{$bank-account/@kto}" year="{$year}" hasOnlineBanking="{banking:online-enabled($bank-account)}">
 				<BankAccountDetail>
 				{
 					let $detail := $bank-account/BankAccountDetail
@@ -420,7 +437,7 @@ declare function banking:listBankAccounts ($home-data as xs:string, $tenant as x
 declare function banking:getBankAccount ($home-data as xs:string, $tenant as xs:string, $bank-account-id as xs:string, $year as xs:integer) {
 	let $bank-account := collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account-id]
 	return
-		<BankAccount version="1.0" kto="{$bank-account-id}" hasOnlineBanking="{exists($bank-account/BankAccountDetail/OnlineBanking/*)}">
+		<BankAccount version="1.0" kto="{$bank-account-id}" hasOnlineBanking="{banking:online-enabled($bank-account)}">
 			<BankAccountDetail>
 				{collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account-id]/BankAccountDetail/@*}
 				{collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account-id]/BankAccountDetail/*[name()!='OnlineBanking' and name()!='Notes']}
@@ -443,12 +460,16 @@ declare function banking:getBankAccountDetail ($home-data as xs:string, $tenant 
 	(: Detail-GET: AccountNumber optional anzeigen; Pflicht erst bei FinTS-Aufrufen (fints-account-number). :)
 	let $fints-account := normalize-space(string($online/AccountNumber))
 	return
-		<BankAccount version="1.0" kto="{$bank-account-id}" hasOnlineBanking="{exists($online/*)}" hbci-module="{$hbci-version}" fints-account="{$fints-account}">
+		<BankAccount version="1.0" kto="{$bank-account-id}" hasOnlineBanking="{banking:online-enabled($bank-account)}" hbci-module="{$hbci-version}" fints-account="{$fints-account}">
 			<BankAccountDetail>
 				{$detail/@*}
 				{$detail/*[not(self::OnlineBanking or self::Notes or self::BankUserID or self::CustomerID or self::UserID)]}
-				<OnlineBanking hbci-module="{$hbci-version}" fints-account="{$fints-account}">
-					{$online/@*[not(name() = ('hbci-module', 'fints-account'))]}
+				<OnlineBanking hbci-module="{$hbci-version}" fints-account="{$fints-account}" enabled="{
+					if (string($online/@enabled) = 'false') then 'false'
+					else if (exists($online/(Auth|Hostname|AccountNumber|MessageIn|MessageOut|Passport|Procedures))) then 'true'
+					else 'false'
+				}">
+					{$online/@*[not(name() = ('hbci-module', 'fints-account', 'enabled'))]}
 					{
 						(: Auth inkl. PIN für die Bankeinstellungen (UserID/CustomerID/PIN).
 						   Legacy: BankUserID/CustomerID lagen früher unter BankAccountDetail. :)
@@ -485,7 +506,7 @@ declare function banking:listAccountings ($home-data as xs:string, $tenant as xs
 	(: RefID-Map einmal bauen — sonst O(Buchungen × PaymentTasks). :)
 	let $by-ref := local:payments-by-ref(collection($col)/Process/Tasks/PaymentTask)
 	return
-		<BankAccount version="1.0" kto="{$bank-account-id}" name="{$bank-account/@name}" year="{$year}" hasOnlineBanking="{exists($bank-account/BankAccountDetail/OnlineBanking/*)}">
+		<BankAccount version="1.0" kto="{$bank-account-id}" name="{$bank-account/@name}" year="{$year}" hasOnlineBanking="{banking:online-enabled($bank-account)}">
 			<Accountings>
 				{$bank-account/Accountings/@*}
 				{
@@ -915,6 +936,7 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 	let $start := if ($from castable as xs:date) then xs:date($from) else format-date(current-dateTime()-xs:dayTimeDuration('P90D'),'[Y0000]-[M00]-[D00]') 
 	let $end := if ($till castable as xs:date) then xs:date($till) else format-date(current-dateTime()-xs:dayTimeDuration('P1D'),'[Y0000]-[M00]-[D00]')
 	let $bank := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account])[1]
+	let $_ := banking:require-online-enabled($bank)
 	let $usedIDs := banking:listAccountingIDs ($home-data, $tenant, $bank-account, xs:integer(format-date($till,'[Y0000]')))
 	let $detail := $bank/BankAccountDetail
 	let $online := $detail/OnlineBanking
@@ -1019,6 +1041,14 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 };
 
 
+(: AccountNumber: Incoming-Text, sonst Stored, sonst KTNR aus Legacy-Detail. :)
+declare function local:merge-account-number($incoming as element(OnlineBanking)?, $stored as element(OnlineBanking)?, $legacy-detail as element()?) as xs:string {
+	let $from-in := normalize-space(string($incoming/AccountNumber))
+	let $from-st := normalize-space(string($stored/AccountNumber))
+	let $from-kt := normalize-space(string($legacy-detail/KTNR))
+	return ($from-in[.] , $from-st[.] , $from-kt[.] , '')[1]
+};
+
 declare function local:mergeOnlineBanking($incoming as element(OnlineBanking)?, $stored as element(OnlineBanking)?, $legacy-detail as element()?) as element(OnlineBanking)? {
 	if (empty($incoming) or empty($incoming/*)) then
 		$stored
@@ -1033,6 +1063,7 @@ declare function local:mergeOnlineBanking($incoming as element(OnlineBanking)?, 
 			if (exists($incoming/Auth/CustomerID)) then string($incoming/Auth/CustomerID)
 			else banking:as-string($legacy-detail/CustomerID)
 		let $pin := string($incoming/Auth/PIN)
+		let $account-number := local:merge-account-number($incoming, (), $legacy-detail)
 		return
 			<OnlineBanking>
 				{$incoming/@*[not(name() = ('hbci-module', 'fints-account'))]}
@@ -1041,7 +1072,10 @@ declare function local:mergeOnlineBanking($incoming as element(OnlineBanking)?, 
 					<CustomerID>{$customer-id}</CustomerID>
 					<PIN>{$pin}</PIN>
 				</Auth>
-				{$incoming/*[not(self::Auth)]}
+				{
+					if ($account-number != '') then <AccountNumber>{$account-number}</AccountNumber> else ()
+				}
+				{$incoming/*[not(self::Auth or self::AccountNumber)]}
 			</OnlineBanking>
 	else
 		let $pin-raw := normalize-space(string($incoming/Auth/PIN))
@@ -1060,6 +1094,7 @@ declare function local:mergeOnlineBanking($incoming as element(OnlineBanking)?, 
 			if (exists($incoming/Auth/CustomerID)) then string($incoming/Auth/CustomerID)
 			else if (exists($stored/Auth/CustomerID)) then string($stored/Auth/CustomerID)
 			else banking:as-string($legacy-detail/CustomerID)
+		let $account-number := local:merge-account-number($incoming, $stored, $legacy-detail)
 		return
 			<OnlineBanking>
 				{$incoming/@*[not(name() = ('hbci-module', 'fints-account'))]}
@@ -1068,7 +1103,10 @@ declare function local:mergeOnlineBanking($incoming as element(OnlineBanking)?, 
 					<CustomerID>{$customer-id}</CustomerID>
 					<PIN>{$pin}</PIN>
 				</Auth>
-				{$incoming/*[not(self::Auth)]}
+				{
+					if ($account-number != '') then <AccountNumber>{$account-number}</AccountNumber> else ()
+				}
+				{$incoming/*[not(self::Auth or self::AccountNumber)]}
 				{
 					if (empty($incoming/Parameters) and exists($stored/Parameters)) then $stored/Parameters else ()
 				}
@@ -1086,6 +1124,14 @@ declare function banking:storeBankAccount ($home-data as xs:string, $tenant as x
 	let $incoming := $root/BankAccountDetail
 	(: Legacy BankUserID/CustomerID unter Detail → Auth; nicht mehr im Schema unter Detail. :)
 	let $online := local:mergeOnlineBanking($incoming/OnlineBanking, $stored/BankAccountDetail/OnlineBanking, $incoming)
+	(: Aktives Online-Banking: Hostname + AccountNumber Pflicht; bei enabled=false Config ohne Pflichtfelder erlaubt. :)
+	let $_online-check :=
+		if (empty($online) or string($online/@enabled) = 'false') then ()
+		else if (normalize-space(string($online/Hostname)) = '') then
+			error(xs:QName('docman:OnlineBankingIncomplete'), 'Online-Banking ist aktiv: Hostname fehlt.')
+		else if (normalize-space(string($online/AccountNumber)) = '') then
+			error(xs:QName('docman:OnlineBankingIncomplete'), 'Online-Banking ist aktiv: FinTS-Kontonummer (AccountNumber) fehlt.')
+		else ()
 	let $detail :=
 		<BankAccountDetail>
 			{$incoming/@*}
@@ -1399,6 +1445,7 @@ declare function banking:getPeriodicPayment ($home-data as xs:string, $tenant as
 
 declare function banking:transferViaFinTS ($home-data as xs:string, $tenant as xs:string, $year as xs:integer, $bank-account-id as xs:string, $RecipientCountry as xs:string, $RecipientBic as xs:string, $RecipientIban as xs:string, $RecipientName as xs:string, $Date as xs:date, $CurrencyAmount as xs:double, $CurrencyUnit as xs:string, $UsageText as xs:string) {
 	let $bank-account := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto eq $bank-account-id])[1]
+	let $_ := banking:require-online-enabled($bank-account)
 	let $_ := banking:require-procedure($bank-account, 'HKCCS', 'SEPA-Überweisung')
 	let $detail := $bank-account/BankAccountDetail
 	let $online := $detail/OnlineBanking
@@ -1474,6 +1521,7 @@ declare function banking:directDebitViaFinTS (
 	$MandateId as xs:string, $MandateDate as xs:date, $CreditorId as xs:string
 ) {
 	let $bank-account := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto eq $bank-account-id])[1]
+	let $_ := banking:require-online-enabled($bank-account)
 	let $_ := banking:require-procedure($bank-account, 'HKDSE', 'SEPA-Bankeinzug')
 	let $detail := $bank-account/BankAccountDetail
 	let $online := $detail/OnlineBanking
@@ -1539,6 +1587,7 @@ declare function banking:internalTransferViaFinTS (
 ) {
 	let $source := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto eq $source-kto])[1]
 	let $dest := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto eq $dest-kto])[1]
+	let $_ := banking:require-online-enabled($source)
 	let $_ := banking:require-procedure($source, 'HKCUM', 'Interner Kontoübertrag')
 	let $detail := $source/BankAccountDetail
 	let $online := $detail/OnlineBanking
