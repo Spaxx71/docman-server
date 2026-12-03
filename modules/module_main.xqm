@@ -39,4 +39,5 @@ declare variable $main:home-web-gui := main:configured-path('gui', '/app');
 declare variable $main:home-web-api := main:configured-path('api', '/api/xml');
 
 declare variable $main:home-data := '/db/apps/docman/data';
+declare variable $main:home-token-store := '/db/apps/docman/token-store';
 declare variable $main:home-views := '/db/apps/docman/views';

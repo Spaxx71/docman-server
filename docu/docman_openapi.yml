@@ -12,7 +12,36 @@ components:
     basicAuth:
       type: http
       scheme: basic
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: >
+        Opaque API token from /access/login (revoked on logout). No cookie.
+        Send as Authorization Bearer and as header X-Docman-Token.
+        NGINX must not forward Bearer as Authorization to eXist (Jetty only accepts Basic);
+        it copies the token to X-Docman-Bearer. The SPA shell is not behind auth_request.
   schemas:
+    LoginResponse:
+      type: object
+      properties:
+        version:
+          type: string
+        Status:
+          type: string
+          example: SUCCESS
+        Username:
+          type: string
+        Token:
+          type: string
+          description: Opaque API token (plaintext once); send as Authorization Bearer
+      example: |
+        <Login version="1.0">
+          <Status>SUCCESS</Status>
+          <Username>admin</Username>
+          <Token>uuid-uuid</Token>
+        </Login>
+
     TenantsResponse:
       type: object
       properties:
@@ -74,35 +103,65 @@ components:
           format: date-time
         example: "2024-09-02T20:06:24.573+02:00"        
 security:
-  - basicAuth: []    
+  - basicAuth: []
+  - bearerAuth: []
 paths:
   /access/login:
     get:
-      summary: do a login
-      tags: 
+      summary: Login with Basic; returns opaque API token
+      tags:
        - Access
+      security:
+        - basicAuth: []
       responses:
         '200':
-          description: Successful operation
-    post:
-      summary: do a login
-      tags: 
-       - Access
-      responses:
-        '200':
-          description: Successful operation
+          description: Token issued
           content:
             application/xml:
               schema:
-                $ref: '#/components/schemas/TenantsResponse'                
-  /access/logout:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          description: Invalid or missing Basic credentials
     post:
-      summary: do a logout
-      tags: 
+      summary: Login with Basic; returns opaque API token
+      tags:
        - Access
+      security:
+        - basicAuth: []
       responses:
         '200':
-          description: Successful operation
+          description: Token issued
+          content:
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          description: Invalid or missing Basic credentials
+  /access/auth:
+    get:
+      summary: Auth check for reverse-proxy auth_request (Basic or Bearer)
+      tags:
+       - Access
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Credentials valid
+        '401':
+          description: Unauthorized
+  /access/logout:
+    post:
+      summary: Revoke the Bearer API token
+      tags:
+       - Access
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Token destroyed
+        '401':
+          description: Missing or unknown Bearer token
            
   /tenants:
     get:

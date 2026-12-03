@@ -2,202 +2,139 @@
 ========================================================================
 LICENSE AGREEMENT:
 This software is distributed WITHOUT ANY WARRANTY and without even the
-implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. 
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 ========================================================================
-This copy of Docman (a Document managgement an accounting system) 
+This copy of Docman (a Document managgement an accounting system)
 is licensed under the Server Side Public License (SSPL), v 1 ("the License").
 
-See the License for details about distribution rights, 
+See the License for details about distribution rights,
 modification and transformation of it.
 
 ========================================================================
 All rights reserved by bintellix GmbH, Germany
 ========================================================================
 @Author: Eduard Huber
-@Version: 1.0
-======================================================================== 
+@Version: 1.1
+========================================================================
 :)
 
-(: /rest/db/apps/docman/modules/restxq-main.xqy :)
-(: Registrierung über /rest/db/apps/docman/initialize.xqy :)
 xquery version "3.1";
-
-(: can be tested by using 
-http://localhost:8080/exist/restxq/docman/index.html 
-
-restxq documentation:
-https://docs.basex.org/wiki/RESTXQ#Paths
-http://exquery.github.io/exquery/exquery-restxq-specification/restxq-1.0-specification.html#path-annotation
-http://adamretter.org.uk/presentations/restxq_mugl_20120308.pdf
-
-:)
-
 
 module namespace dmaccess="http://exist-db.org/apps/restxq/docman-access";
 
-(: import module namespace access="http://bintellix.com/docman/access" at "/db/apps/docman/modules/module_access.xqm"; :)
+import module namespace auth="http://bintellix.com/docman/auth" at "/db/apps/docman/modules/module_auth.xqm";
 
 declare namespace rest="http://exquery.org/ns/restxq";
 declare namespace output="http://www.w3.org/2010/xslt-xquery-serialization";
 declare namespace http="http://expath.org/ns/http-client";
-declare namespace rerr= "http://exquery.org/ns/restxq/error";
 
+declare variable $dmaccess:realm := "Login to DocMan";
 
-(: 
-	GET http://localhost:8080/exist/restxq/docman/login
-	GET /api/(XML|JSON)/login
+declare function local:login-result($authorization as xs:string*) as item()+ {
+	(: Jetty may consume Basic Authorization; sm:id() is authoritative after container auth. :)
+	if (auth:sm-authenticated()) then
+		let $username := auth:sm-username()
+		let $token := auth:issue-token($username)
+		return
+			<Login version="1.0">
+				<Status>SUCCESS</Status>
+				<Username>{$username}</Username>
+				<Token>{$token}</Token>
+			</Login>
+	else
+		auth:unauthorized-response($dmaccess:realm)
+};
+
+declare function local:logout-result($authorization as xs:string*) as item()+ {
+	let $header := auth:effective-authorization($authorization)
+	let $bearer := auth:bearer-token($header)
+	return
+		if (empty($bearer) or not(auth:revoke-token($bearer))) then
+			auth:unauthorized-response($dmaccess:realm)
+		else
+			auth:no-content-response()
+};
+
+(:
+	GET/POST /api/xml|json/access/login — Basic → opaque API token
 :)
 declare
 	%rest:GET
 	%rest:path("/docman/xml/access/login")
-	%rest:query-param("user", "{$user}", "Guest")
+	%rest:header-param("Authorization", "{$authorization}")
 	%output:media-type("text/xml")
 	%output:method("xml")
-
-function dmaccess:loginGetXML($user as xs:string*) {
-	<Login version="1.0">
-		<Status>SUCCESS</Status>
-		<Token>abc</Token>
-	</Login>
+function dmaccess:loginGetXML($authorization as xs:string*) {
+	local:login-result($authorization)
 };
 
 declare
 	%rest:GET
 	%rest:path("/docman/json/access/login")
-	%rest:query-param("user", "{$user}", "Guest")
+	%rest:header-param("Authorization", "{$authorization}")
 	%output:media-type("application/json")
 	%output:method("json")
-
-function dmaccess:loginGetJSON($user as xs:string*) {
-	<Login version="1.0">
-		<Status>SUCCESS</Status>
-		<Token>abc</Token>
-	</Login>
+function dmaccess:loginGetJSON($authorization as xs:string*) {
+	local:login-result($authorization)
 };
 
-(: 
-	POST http://localhost:8080/exist/restxq/docman/login
-	POST /api/login
-:)
 declare
 	%rest:POST
 	%rest:path("/docman/xml/access/login")
-	%rest:query-param("user", "{$user}", "Guest")
+	%rest:header-param("Authorization", "{$authorization}")
 	%output:media-type("text/xml")
 	%output:method("xml")
-
-function dmaccess:loginXML($user as xs:string*) {
-	<Login version="1.0">
-		<Status>SUCCESS</Status>
-		<Token>abc</Token>
-	</Login>
+function dmaccess:loginXML($authorization as xs:string*) {
+	local:login-result($authorization)
 };
 
 declare
 	%rest:POST
 	%rest:path("/docman/json/access/login")
-	%rest:query-param("user", "{$user}", "Guest")
+	%rest:header-param("Authorization", "{$authorization}")
 	%output:media-type("application/json")
 	%output:method("json")
-
-function dmaccess:loginJSON($user as xs:string*) {
-	<Login version="1.0">
-		<Status>SUCCESS</Status>
-		<Token>abc</Token>
-	</Login>
+function dmaccess:loginJSON($authorization as xs:string*) {
+	local:login-result($authorization)
 };
 
+(:
+	GET /api/xml/access/auth — NGINX auth_request (Basic or Bearer → 204/401)
+:)
+declare
+	%rest:GET
+	%rest:path("/docman/xml/access/auth")
+	%rest:header-param("Authorization", "{$authorization}")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmaccess:authGetXML($authorization as xs:string*) {
+	let $header := auth:effective-authorization($authorization)
+	return
+		if (auth:sm-authenticated() or auth:is-authorized($header)) then
+			auth:no-content-response()
+		else
+			auth:unauthorized-response($dmaccess:realm)
+};
 
-(: 
-	POST http://localhost:8080/exist/restxq/docman/logout
-	POST /api/login
+(:
+	POST /api/xml|json/access/logout — Bearer token revoke
 :)
 declare
 	%rest:POST
 	%rest:path("/docman/xml/access/logout")
-	%rest:query-param("user", "{$user}", "Guest")
-	%rest:consumes("application/xml")
-	%rest:consumes("text/xml")
+	%rest:header-param("Authorization", "{$authorization}")
 	%output:media-type("text/xml")
 	%output:method("xml")
-
-function dmaccess:logoutXML($user as xs:string*) {
-	<Logout version="1.0">
-	</Logout>
+function dmaccess:logoutXML($authorization as xs:string*) {
+	local:logout-result($authorization)
 };
 
 declare
 	%rest:POST
 	%rest:path("/docman/json/access/logout")
-	%rest:query-param("user", "{$user}", "Guest")
-	%rest:consumes("application/json")
+	%rest:header-param("Authorization", "{$authorization}")
 	%output:media-type("application/json")
 	%output:method("json")
-
-function dmaccess:logoutJSON($user as xs:string*) {
-	<Logout version="1.0">
-	</Logout>
+function dmaccess:logoutJSON($authorization as xs:string*) {
+	local:logout-result($authorization)
 };
-
-(: 
-	http://localhost:8080/exist/restxq/docman/resources/docman.css
-
-declare
-    %rest:GET
-    %rest:path("/docman/xml/resources/{$location}.css")
-    %output:method("text")
-    %output:media-type("text/css")
-function dmaccess:cssFile($location) {
-	unparsed-text("/db/apps/docman"||"/resources/"||$location||".css")
-};
-:)
-
-(: 
-	http://localhost:8080/exist/restxq/docman/resources/jquery-3.5.1.js
-
-declare
-    %rest:GET
-    %rest:path("/docman/xml/resources/{$location}.js")
-    %output:method("text")
-    %output:media-type("text/css")
-function dmaccess:jsFile($location) {
-	unparsed-text("/db/apps/docman"||"/resources/"||$location||".js")
-};
-:)
-
-
-(:
-<rest:forward>{ $location }</rest:forward>
-
-<rest:response>
-  <http:response status="302" message="Temporary Redirect">
-    <http:header name="location" value="{ $location }"/>
-  </http:response>
-</rest:response>
-
-%rest:header-param("User-Agent", "{$user-agent}")
-%rest:header-param("Referer", "{$referer}", "none")
-
-	(<rest:response xmlns:rest="http://exquery.org/ns/restxq">
-		<output:serialization-parameters xmlns:output="http://www.w3.org/2010/xslt-xquery-serialization">
-			<output:method value="xhtml"/>
-			<output:media-type value='text/xhtml'/>
-		</output:serialization-parameters>
-	</rest:response>, "nenene")
-	
-<restxq:redirect/> 
-    
-<rest:response><output:serialization-parameters><output:method value=“html”/></output:serialization-parameters>...</rest:response>
-
-<rest:response>
-		<http:response status="404" xmlns:http="http://expath.org/ns/http-client">
-			<http:header name="Content-Language" value="en"/>
-			<http:header name="Content-Type" value="text/html; charset=utf-8"/>
-		</http:response>
-	</rest:response>
-%output:method(“binary”)
-%output:method(“json”)
-%output:method(“html5”)
-
-:)
-

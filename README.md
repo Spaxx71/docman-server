@@ -14,9 +14,18 @@ Zuordnung von Kontobewegungen und Vorgängen: docu/bank-zuordnung.md
 For webDAV acces: https://localhost:8443/exist/webdav/db/apps/docman/
 
 In case of proxy use:
-Web-Interface: https://docman.yourdomain.xyz:443/app/
-REST Inferface: https://docman.yourdomain.xyz:443/api/
+Login (ohne Token): https://docman.yourdomain.xyz:443/de/login (or /en/login)
+Web-Interface: https://docman.yourdomain.xyz:443/de/ (or /en/; Accept-Language)
+Classic GUI: https://docman.yourdomain.xyz:443/app/
+REST Interface: https://docman.yourdomain.xyz:443/api/
 webDAV interface: https://docman.yourdomain.xyz:443/exist-backend/webdav/db/apps/docman/
+
+Proxy auth: NGINX `auth_request` → eXist `/api/xml/access/auth`. Kein Cookie.
+Die SPA (`/de/`, `/en/`, `/static/…`) ist davon ausgenommen und lädt ohne Token; die UI prüft das Token und leitet auf `/$lang/login`.
+Ohne Token erlaubt: `/de/…`, `/en/…`, `/static/…`, `/api/*/access/login`. API ohne Token → 401 (kein Browser-HTTP-Plain).
+Login-API mit Basic → opaque Token nur im Response-Body. Die UI sendet danach `Authorization: Bearer` und `X-Docman-Token`.
+NGINX gibt Bearer nicht als `Authorization` an eXist weiter: `auth_request` sieht den Header im Subrequest nicht, und Jetty versteht nur Basic.
+Stattdessen `X-Docman-Token` (UI) und `X-Docman-Bearer` (von NGINX aus dem ursprünglichen Bearer kopiert). Logout widerruft den Token.
 
 
 Needs to be initialized fist: 

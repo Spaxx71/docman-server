@@ -22,6 +22,8 @@ xquery version "3.1";
 
 module namespace years = "http://bintellix.com/docman/years";
 
+import module namespace files = "http://bintellix.com/docman/files" at "/db/apps/docman/modules/module_files.xqm";
+
 declare function years:listYears($dm-home-data, $tenant) as node()* {
  	let $folders := xmldb:get-child-collections($dm-home-data||'/'||$tenant)
 	return
@@ -38,9 +40,7 @@ declare function years:listYears($dm-home-data, $tenant) as node()* {
 	,
 		<CompanyPaperFiles>
 		{
-			for $folder in $folders
-			where not($folder = ('transfer')) and not(matches($folder,'[0-9]{4}'))
-			order by $folder descending
+			for $folder in files:list-folders($dm-home-data, $tenant)
 			return
 				<CompanyPaperFile>{$folder}</CompanyPaperFile>
 		}

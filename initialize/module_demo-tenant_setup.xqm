@@ -104,8 +104,9 @@ declare function demo-tenant:ensure-folders($tenant-col as xs:string, $year-col 
 	let $year-folders :=
 		for $name in $months
 		return demo-tenant:ensure-collection($year-col, $name)
-	let $paper := demo-tenant:ensure-collection($tenant-col, "business-paper")
-	return ($year-folders, $paper)
+	let $business := demo-tenant:ensure-collection($tenant-col, "business-paper")
+	let $trash := demo-tenant:ensure-collection($tenant-col, "trash")
+	return ($year-folders, $business, $trash)
 };
 
 declare function demo-tenant:ensure-collection($parent as xs:string, $name as xs:string) as element(Folder) {

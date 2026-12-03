@@ -20,6 +20,26 @@ declare function di:collection($home as xs:string, $tenant as xs:string, $year) 
 	$home || '/' || $tenant || '/' || $year || '/transfer'
 };
 
+(: Paper-Ordner liegen parallel zu Jahresordnern: $home/$tenant/{folder} :)
+declare function di:paper-collection($home as xs:string, $tenant as xs:string, $folder as xs:string) as xs:string {
+	$home || '/' || $tenant || '/' || $folder
+};
+
+declare function di:paper-folders($home as xs:string, $tenant as xs:string) as xs:string* {
+	let $tenant-col := $home || '/' || $tenant
+	let $skip := ('trash', 'papers', 'transfer', 'intelligence')
+	return
+		if (not(xmldb:collection-available($tenant-col))) then ()
+		else
+			for $folder in xmldb:get-child-collections($tenant-col)
+			where not($folder = $skip) and not(matches($folder, '^\d{4}$'))
+			return $folder
+};
+
+declare function di:accounts-year-default() as xs:integer {
+	year-from-date(current-date())
+};
+
 declare function di:is-document($name as xs:string) as xs:boolean {
 	matches(lower-case($name), '\.(pdf|tif|tiff|png|jpg|jpeg)$')
 };
@@ -97,13 +117,114 @@ declare function di:schedule() as item()* {
 
 declare function di:ensure($home as xs:string, $tenant as xs:string, $year, $file as xs:string, $from as xs:string, $subject as xs:string) as item()* {
 	(: Der periodische Job kommt aus initialize.xqy. Hier nur die Metadatei anlegen. :)
-	if (not(di:is-document($file))) then ()
+	di:ensure-at(di:collection($home, $tenant, $year), $file, $from, $subject, $year)
+};
+
+(: Sidecar in beliebiger Collection; $accounts-year für Queue/Konten (Papers ohne Jahr). :)
+declare function di:ensure-at($collection as xs:string, $file as xs:string, $from as xs:string, $subject as xs:string, $accounts-year) as item()* {
+	if (not(di:is-document($file)) or $collection = '' or not(xmldb:collection-available($collection))) then ()
 	else
-		let $collection := di:collection($home, $tenant, $year)
 		let $name := di:target-name($collection, $file)
 		return
 			if (doc-available($collection || '/' || $name)) then ()
-			else xmldb:store($collection, $name, di:shell($file, $from, $subject))
+			else
+				let $shell := di:shell($file, $from, $subject)
+				let $with-year :=
+					element { node-name($shell) } {
+						$shell/@*,
+						$shell/*[local-name() != 'Meta'],
+						<Meta from="{$from}" subject="{$subject}" accountsYear="{$accounts-year}"/>
+					}
+				return xmldb:store($collection, $name, $with-year)
+};
+
+declare function di:follow-at($collection as xs:string, $from as xs:string, $to as xs:string) as item()* {
+	let $old-name := di:locate($collection, $from)
+	return
+		if ($old-name = '') then ()
+		else
+			let $new-name :=
+				if (di:stem($to) || '.dm.xml' = $old-name or not(doc-available($collection || '/' || di:stem($to) || '.dm.xml'))) then
+					di:stem($to) || '.dm.xml'
+				else
+					$to || '.dm.xml'
+			let $rename := if ($old-name = $new-name) then () else xmldb:rename($collection, $old-name, $new-name)
+			let $node := doc($collection || '/' || $new-name)/DocmanIntelligence
+			return update value $node/@source with $to
+};
+
+declare function di:load-at($collection as xs:string, $file as xs:string) as element() {
+	try {
+		let $name := di:locate($collection, $file)
+		let $doc := if ($name = '') then () else doc($collection || '/' || $name)/DocmanIntelligence
+		return
+			if (empty($doc)) then
+				<error>Keine Metadaten.</error>
+			else
+				di:detach($doc)
+	} catch * {
+		<error>{substring($err:description, 1, 500)}</error>
+	}
+};
+
+declare function di:summary-at($collection as xs:string, $file as xs:string) as element()? {
+	let $name := di:locate($collection, $file)
+	let $doc := if ($name = '') then () else doc($collection || '/' || $name)/DocmanIntelligence
+	return
+		if (empty($doc)) then ()
+		else
+			let $fields := $doc/Fields
+			let $progress := $doc/Progress
+			let $number := ($fields/Field[@id='invoice.id'], $fields/InvoiceNumber)[1]
+			let $date := ($fields/Field[@id='invoice.date'], $fields/InvoiceDate)[1]
+			let $amount := ($fields/Field[@id='invoice.amount.payable'], $fields/Field[@id='invoice.amount.brutto'], $fields/PayableAmount)[1]
+			let $seller := ($fields/Field[@id='sender.name'], $fields/Seller/Name)[1]
+			return
+				<Intelligence
+					status="{$doc/@status}"
+					updated="{$doc/@updated}"
+					kind="{string($doc/Source/@kind)}"
+					origin="{string($doc/Source/@origin)}"
+					doctype="{string($doc/Document/@type)}"
+					doctype-quality="{string($doc/Document/@quality)}"
+					step="{string($progress/@step)}"
+					message="{string(($progress/@message, $doc/Error)[1])}"
+					position="{string($progress/@position)}"
+					queued="{string($progress/@queued)}"
+					account="{string($doc/Account/@id)}"
+					account-quality="{string($doc/Account/@quality)}"
+					number="{string($number/@value)}"
+					number-quality="{string($number/@quality)}"
+					date="{string($date/@value)}"
+					date-quality="{string($date/@quality)}"
+					amount="{string($amount/@value)}"
+					amount-quality="{string($amount/@quality)}"
+					seller="{string($seller/@value)}"
+					note="{string($doc/Notes)}"/>
+};
+
+declare function di:refresh-at($collection as xs:string, $file as xs:string, $accounts-year) as element() {
+	try {
+		let $ensure := di:ensure-at($collection, $file, '', '', $accounts-year)
+		let $name := di:locate($collection, $file)
+		let $old := if ($name = '') then () else doc($collection || '/' || $name)/DocmanIntelligence
+		return
+			if (empty($old)) then
+				<error>Keine Metadaten.</error>
+			else if ($old/@status = 'pending') then
+				di:detach($old)
+			else
+				let $queued :=
+					<DocmanIntelligence version="1.0" source="{$old/@source}" status="pending" created="{$old/@created}" updated="{current-dateTime()}">
+						{$old/*[not(local-name() = ('Error', 'Progress'))]}
+						<Error>Wartet auf den Hintergrundjob.</Error>
+						{di:progress('queued', 'Wartet auf den Hintergrundjob.', 0, 0)}
+					</DocmanIntelligence>
+				let $store := xmldb:store($collection, $name, $queued)
+				return $queued
+	} catch * {
+		<error>{substring($err:description, 1, 500)}</error>
+	}
 };
 
 declare function di:command() as xs:string {
@@ -395,87 +516,151 @@ declare function di:who() as xs:string {
 	}
 };
 
-declare function di:queue($home as xs:string) as element()* {
-	for $tenant in xmldb:get-child-collections($home)
-	for $year in xmldb:get-child-collections($home || '/' || $tenant)
-	where matches($year, '^\d{4}$')
-	let $collection := di:collection($home, $tenant, $year)
-	where xmldb:collection-available($collection)
-	for $stored in xmldb:get-child-resources($collection)[di:is-sidecar(.)]
-	let $name := $stored
-	let $path := $collection || '/' || $name
-	where doc-available($path)
-	let $doc := doc($path)/DocmanIntelligence
-	let $retry := contains($doc/Error, 'dba role')
+declare function local:queue-retry($doc as element()) as xs:boolean {
+	contains($doc/Error, 'dba role')
 		or contains($doc/Error, 'nicht installiert')
 		or contains($doc/Error, 'error=2')
 		or contains($doc/Error, 'Wartet auf den Hintergrundjob')
 		or contains($doc/Error, 'Keine Datei')
 		or contains($doc/Error, 'FILEPATH')
 		or contains($doc/Error, 'Temp-Datei')
-	where $doc/@status = 'pending' or ($doc/@status = 'error' and $retry)
-	order by string($doc/@updated)
-	return
-		<item
-			home="{$home}"
-			tenant="{$tenant}"
-			year="{$year}"
-			name="{$name}"
-			source="{string($doc/@source)}"
-			status="{string($doc/@status)}"
-			updated="{string($doc/@updated)}"/>
+};
+
+declare function local:queue-from-collection(
+	$home as xs:string,
+	$tenant as xs:string,
+	$year as xs:string,
+	$collection as xs:string
+) as element()* {
+	if (not(xmldb:collection-available($collection))) then ()
+	else
+		for $stored in xmldb:get-child-resources($collection)[di:is-sidecar(.)]
+		let $name := $stored
+		let $path := $collection || '/' || $name
+		where doc-available($path)
+		let $doc := doc($path)/DocmanIntelligence
+		where $doc/@status = 'pending' or ($doc/@status = 'error' and local:queue-retry($doc))
+		return
+			<item
+				home="{$home}"
+				tenant="{$tenant}"
+				year="{$year}"
+				collection="{$collection}"
+				name="{$name}"
+				source="{string($doc/@source)}"
+				status="{string($doc/@status)}"
+				updated="{string($doc/@updated)}"/>
+};
+
+declare function di:queue($home as xs:string) as element()* {
+	let $items := (
+		for $tenant in xmldb:get-child-collections($home)
+		return (
+			for $year in xmldb:get-child-collections($home || '/' || $tenant)
+			where matches($year, '^\d{4}$')
+			return local:queue-from-collection($home, $tenant, $year, di:collection($home, $tenant, $year))
+			,
+			for $folder in di:paper-folders($home, $tenant)
+			let $collection := di:paper-collection($home, $tenant, $folder)
+			let $year :=
+				let $raw := (
+					for $stored in xmldb:get-child-resources($collection)[di:is-sidecar(.)]
+					let $doc := doc($collection || '/' || $stored)/DocmanIntelligence
+					let $y := string($doc/Meta/@accountsYear)
+					where $y castable as xs:integer
+					return xs:integer($y)
+				)[1]
+				return string(if (exists($raw)) then $raw else di:accounts-year-default())
+			return local:queue-from-collection($home, $tenant, $year, $collection)
+		)
+	)
+	for $item in $items
+	order by string($item/@updated)
+	return $item
+};
+
+declare function local:active-from-collection(
+	$home as xs:string,
+	$tenant as xs:string,
+	$year as xs:string,
+	$collection as xs:string,
+	$cutoff as xs:dateTime
+) as element()* {
+	if (not(xmldb:collection-available($collection))) then ()
+	else
+		for $stored in xmldb:get-child-resources($collection)[di:is-sidecar(.)]
+		let $name := $stored
+		let $path := $collection || '/' || $name
+		where doc-available($path)
+		let $doc := doc($path)/DocmanIntelligence
+		where $doc/@status = 'running'
+			and (
+				not($doc/@updated castable as xs:dateTime)
+				or xs:dateTime($doc/@updated) >= $cutoff
+			)
+		return
+			<item
+				home="{$home}"
+				tenant="{$tenant}"
+				year="{$year}"
+				collection="{$collection}"
+				name="{$name}"
+				source="{string($doc/@source)}"
+				status="running"
+				updated="{string($doc/@updated)}"/>
 };
 
 (: Aktive Läufe. Nach 45 Minuten gilt running als hängen geblieben. :)
 declare function di:active-runs($home as xs:string) as element()* {
 	let $cutoff := current-dateTime() - xs:dayTimeDuration('PT45M')
 	for $tenant in xmldb:get-child-collections($home)
-	for $year in xmldb:get-child-collections($home || '/' || $tenant)
-	where matches($year, '^\d{4}$')
-	let $collection := di:collection($home, $tenant, $year)
-	where xmldb:collection-available($collection)
-	for $stored in xmldb:get-child-resources($collection)[di:is-sidecar(.)]
-	let $name := $stored
-	let $path := $collection || '/' || $name
-	where doc-available($path)
-	let $doc := doc($path)/DocmanIntelligence
-	where $doc/@status = 'running'
-		and (
-			not($doc/@updated castable as xs:dateTime)
-			or xs:dateTime($doc/@updated) >= $cutoff
+	return (
+		for $year in xmldb:get-child-collections($home || '/' || $tenant)
+		where matches($year, '^\d{4}$')
+		return local:active-from-collection($home, $tenant, $year, di:collection($home, $tenant, $year), $cutoff)
+		,
+		for $folder in di:paper-folders($home, $tenant)
+		return local:active-from-collection(
+			$home,
+			$tenant,
+			string(di:accounts-year-default()),
+			di:paper-collection($home, $tenant, $folder),
+			$cutoff
 		)
-	return
-		<item
-			tenant="{$tenant}"
-			year="{$year}"
-			name="{$name}"
-			source="{string($doc/@source)}"
-			status="running"
-			updated="{string($doc/@updated)}"/>
+	)
+};
+
+declare function local:requeue-stale-collection($collection as xs:string, $cutoff as xs:dateTime) as item()* {
+	if (not(xmldb:collection-available($collection))) then ()
+	else
+		for $stored in xmldb:get-child-resources($collection)[di:is-sidecar(.)]
+		let $name := $stored
+		let $path := $collection || '/' || $name
+		where doc-available($path)
+		let $doc := doc($path)/DocmanIntelligence
+		where $doc/@status = 'running'
+			and $doc/@updated castable as xs:dateTime
+			and xs:dateTime($doc/@updated) lt $cutoff
+		let $next :=
+			<DocmanIntelligence version="1.0" source="{$doc/@source}" status="pending" created="{$doc/@created}" updated="{current-dateTime()}">
+				{$doc/*[not(local-name() = ('Error', 'Progress'))]}
+				<Error>Vorheriger Lauf abgebrochen (Timeout). Erneut in der Warteschlange.</Error>
+				{di:progress('queued', 'Erneut eingereiht nach Timeout.', 0, 0)}
+			</DocmanIntelligence>
+		return xmldb:store($collection, $name, $next)
 };
 
 declare function di:requeue-stale($home as xs:string) as item()* {
 	let $cutoff := current-dateTime() - xs:dayTimeDuration('PT45M')
 	for $tenant in xmldb:get-child-collections($home)
-	for $year in xmldb:get-child-collections($home || '/' || $tenant)
-	where matches($year, '^\d{4}$')
-	let $collection := di:collection($home, $tenant, $year)
-	where xmldb:collection-available($collection)
-	for $stored in xmldb:get-child-resources($collection)[di:is-sidecar(.)]
-	let $name := $stored
-	let $path := $collection || '/' || $name
-	where doc-available($path)
-	let $doc := doc($path)/DocmanIntelligence
-	where $doc/@status = 'running'
-		and $doc/@updated castable as xs:dateTime
-		and xs:dateTime($doc/@updated) lt $cutoff
-	let $next :=
-		<DocmanIntelligence version="1.0" source="{$doc/@source}" status="pending" created="{$doc/@created}" updated="{current-dateTime()}">
-			{$doc/*[not(local-name() = ('Error', 'Progress'))]}
-			<Error>Vorheriger Lauf abgebrochen (Timeout). Erneut in der Warteschlange.</Error>
-			{di:progress('queued', 'Erneut eingereiht nach Timeout.', 0, 0)}
-		</DocmanIntelligence>
-	return xmldb:store($collection, $name, $next)
+	return (
+		for $year in xmldb:get-child-collections($home || '/' || $tenant)
+		where matches($year, '^\d{4}$')
+		return local:requeue-stale-collection(di:collection($home, $tenant, $year), $cutoff)
+		,
+		for $folder in di:paper-folders($home, $tenant)
+		return local:requeue-stale-collection(di:paper-collection($home, $tenant, $folder), $cutoff)
+	)
 };
 
 declare function di:heartbeat($home as xs:string, $state as xs:string, $current as element()?, $queue as element()*) as item()* {
@@ -512,8 +697,7 @@ declare function di:heartbeat($home as xs:string, $state as xs:string, $current 
 	}
 };
 
-declare function di:mark-running($home as xs:string, $tenant as xs:string, $year, $companion as xs:string, $position as xs:integer, $queued as xs:integer) as element() {
-	let $collection := di:collection($home, $tenant, $year)
+declare function di:mark-running-at($collection as xs:string, $companion as xs:string, $position as xs:integer, $queued as xs:integer) as element() {
 	let $old := doc($collection || '/' || $companion)/DocmanIntelligence
 	let $next :=
 		<DocmanIntelligence version="1.0" source="{$old/@source}" status="running" created="{$old/@created}" updated="{current-dateTime()}">
@@ -524,15 +708,26 @@ declare function di:mark-running($home as xs:string, $tenant as xs:string, $year
 	return $next
 };
 
-declare function di:read-one($home as xs:string, $tenant as xs:string, $year, $companion as xs:string, $position as xs:integer, $queued as xs:integer) as item()* {
-	let $collection := di:collection($home, $tenant, $year)
-	let $started := di:mark-running($home, $tenant, $year, $companion, $position, $queued)
+declare function di:mark-running($home as xs:string, $tenant as xs:string, $year, $companion as xs:string, $position as xs:integer, $queued as xs:integer) as element() {
+	di:mark-running-at(di:collection($home, $tenant, $year), $companion, $position, $queued)
+};
+
+declare function di:read-one-at(
+	$home as xs:string,
+	$tenant as xs:string,
+	$year,
+	$collection as xs:string,
+	$companion as xs:string,
+	$position as xs:integer,
+	$queued as xs:integer
+) as item()* {
+	let $started := di:mark-running-at($collection, $companion, $position, $queued)
 	let $old := doc($collection || '/' || $companion)/DocmanIntelligence
 	let $file := string($old/@source)
 	let $from := string($old/Meta/@from)
 	let $subject := string($old/Meta/@subject)
 	let $fresh :=
-		try { di:run($home, $tenant, $year, $file, $from, $subject) }
+		try { di:run-at($home, $tenant, $year, $collection, $file, $from, $subject) }
 		catch * { <Error>{$err:description}</Error> }
 	let $accounts := di:accounts($home, $tenant, $year)
 	let $next :=
@@ -545,6 +740,10 @@ declare function di:read-one($home as xs:string, $tenant as xs:string, $year, $c
 		else
 			di:merge($old, $fresh/*, $accounts)
 	return xmldb:store($collection, $companion, $next)
+};
+
+declare function di:read-one($home as xs:string, $tenant as xs:string, $year, $companion as xs:string, $position as xs:integer, $queued as xs:integer) as item()* {
+	di:read-one-at($home, $tenant, $year, di:collection($home, $tenant, $year), $companion, $position, $queued)
 };
 
 (: Pro Lauf nur eine Datei. Läuft noch ein Tick, startet kein zweiter — sonst stapeln sich OCR-Prozesse. :)
@@ -562,7 +761,19 @@ declare function di:process($home as xs:string) as element() {
 			let $start := di:heartbeat($home, if (empty($next)) then 'idle' else 'read', $next, $queue)
 			let $done :=
 				if (empty($next)) then ()
-				else di:read-one($home, string($next/@tenant), string($next/@year), string($next/@name), 1, count($queue))
+				else
+					let $collection :=
+						if (normalize-space(string($next/@collection)) != '') then string($next/@collection)
+						else di:collection($home, string($next/@tenant), string($next/@year))
+					return di:read-one-at(
+						$home,
+						string($next/@tenant),
+						string($next/@year),
+						$collection,
+						string($next/@name),
+						1,
+						count($queue)
+					)
 			let $rest := di:queue($home)
 			let $end := di:heartbeat($home, 'done', (), $rest)
 			return <processed count="{count($done)}" who="{di:who()}" queued="{count($rest)}" skipped=""/>

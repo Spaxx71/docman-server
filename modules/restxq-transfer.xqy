@@ -141,75 +141,51 @@ function dmtransfer:upload0($user, $tenant, $year, $files, $filesArray) {
 };
 
 
+declare function local:store-transfer-uploads($tenant as xs:string, $year as xs:integer, $uploads as map(*)) as element(files) {
+	let $transfer-collection := $main:home-data || '/' || $tenant || '/' || $year || '/transfer'
+	let $ensure-col :=
+		if (xmldb:collection-available($transfer-collection)) then ()
+		else
+			let $year-col := $main:home-data || '/' || $tenant || '/' || $year
+			return xmldb:create-collection($year-col, 'transfer')
+	return
+		<files count="{map:size($uploads)}">
+		{
+			for $file in transfer:store-uploads($transfer-collection, $uploads)
+			return
+				if ($file/self::file) then
+					let $storename := string($file/@filename)
+					let $intel := di:ensure($main:home-data, $tenant, $year, $storename, '', '')
+					return
+						<file
+							filename="{$storename}"
+							filenameOrig="{$file/@filenameOrig}"
+							url="/api/xml/tenants/{$tenant}/years/{$year}/transfer/{$storename}"
+							contentType="{$file/@contentType}"/>
+				else
+					$file
+		}
+		</files>
+};
+
 declare
-    %rest:POST("{$body}")
+    %rest:POST
     %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/transfer")
-	%rest:header-param("Content-Type","{$content-type}")
-	%rest:header-param("Content-Length","{$content-length}")
+	%rest:form-param("files[]", "{$filesArray}", "no files[]")
+	%rest:form-param("files", "{$files}", "no files")
+	%rest:form-param("file", "{$file}", "no file")
 	%rest:consumes("multipart/form-data")
     %output:media-type("text/xml")
     %rest:query-param("user", "{$user}", "Guest")
-(: 	
-%rest:consumes("multipart/mixed")
-%rest:consumes("multipart/form-data")
-%rest:form-param("files", "{$files}", "unknown")
-:)
-function dmtransfer:upload1($user, $tenant, $year, $content-type, $content-length, $body as item()*) {
-	let $transfer-collection := $main:home-data||"/"||$tenant||"/"||$year||"/transfer"
-	(: let $test := xmldb:store-as-binary($transfer-collection, "body.png", $body) :)
+function dmtransfer:upload1($user, $tenant, $year, $filesArray, $files, $file) {
+	let $uploads := transfer:collect-uploads(($filesArray, $files, $file))
 	return
-		<files content-type="{$content-type}" content-length="{$content-length}">
-		{
-			let $boundary := replace($content-type, ".* boundary=\-+([^\\r\\n]+).*", "$1")
-			let $files := fn:tokenize($body, "\-+(" || $boundary || ")\-*(\r\n)")
-			for $file in $files
-			where $file != ""
-			return
-				let $part := tokenize($file, '(\r\n\r\n|\r\r|\n\n)')
-				let $headers := $part[1]
-				let $data := substring($file, string-length($headers) +1 +4) (: CR+NL :)
-				let $filenameOrig := fn:replace($headers, '.*filename="([^"]+)".*', '$1','s') (: Extrahiert den Dateinamen :)
-				let $contentType := fn:replace($headers, '.*Content-Type: ([^\r\n]+).*', '$1','s') (: Extrahiert den Content-Type :)
-				return
-					(:
-					<file filename="{$filenameOrig}" contentType="{$contentType}">
-						<header>{$headers}</header>
-						<body>{subsequence($part, 2)}</body>
-					</file>
-					:)
-					let $filenameParts := subsequence(analyze-string($filenameOrig, '(.*)(\.pdf|\.tif|.tiff|\.png|\.gif|\.jpg|\.txt|\.csv|\.xml)$')//fn:group, 1)
-					let $fileName := transfer:safe-stem($filenameParts[1])
-					let $fileExt := lower-case($filenameParts[2][last()])
-					let $suffix := 
-						if (doc-available($transfer-collection||'/'||$fileName||$fileExt) 
-							or util:binary-doc-available($transfer-collection||'/'||$fileName||$fileExt)) then
-							let $available-suffix := 
-								for $i in 1 to 10000
-								where not(doc-available($transfer-collection||'/'||$fileName||"-"||$i||$fileExt) 
-										or util:binary-doc-available($transfer-collection||'/'||$fileName||"-"||$i||$fileExt))
-								return "-" || $i
-							return if (exists($available-suffix)) then $available-suffix[1] else "-1"
-						else
-							""
-					let $storename := $fileName || $suffix || $fileExt
-					return
-						if ($storename != '') then
-							let $store := xmldb:store($transfer-collection, $storename, $data)
-							let $intel := di:ensure($main:home-data, $tenant, $year, $storename, '', '')
-							(: let $store := xmldb:store($transfer-collection, $storename, $data, $contentType) :)
-							(: let $store := xmldb:store-as-binary($transfer-collection, $storename, $data) :)
-							return
-								<file 
-									filename="{$storename}"
-									filenameOrig="{$filenameOrig}" 
-									url="/api/tenants/{$tenant}/years/{$year}/transfer/{$storename}"
-									contentType="{$contentType}"
-									size="{string-length($data)}"
-									/>
-						else
-							<error>File with name '{$filenameOrig}' and type '{$contentType}' could not be stored.</error>
-		}
-		</files>
+		if (map:size($uploads) = 0) then
+			<files count="0">
+				<error>No multipart files received. Use form field files[].</error>
+			</files>
+		else
+			local:store-transfer-uploads($tenant, $year, $uploads)
 };
 
 (: 
@@ -449,16 +425,17 @@ function dmtransfer:transferFileJSON($user as xs:string*, $display, $tenant as x
 };
 
 declare
-    %rest:POST("{$body}")
+    %rest:POST
     %rest:path("/docman/json/tenants/{$tenant}/years/{$year}/transfer")
-    %rest:header-param("Content-Type","{$content-type}")
-    %rest:header-param("Content-Length","{$content-length}")
+	%rest:form-param("files[]", "{$filesArray}", "no files[]")
+	%rest:form-param("files", "{$files}", "no files")
+	%rest:form-param("file", "{$file}", "no file")
     %rest:consumes("multipart/form-data")
     %output:media-type("application/json")
     %output:method("json")
     %rest:query-param("user", "{$user}", "Guest")
-function dmtransfer:uploadJSON($user, $tenant, $year, $content-type, $content-length, $body as item()*) {
-	dmtransfer:upload1($user, $tenant, $year, $content-type, $content-length, $body)
+function dmtransfer:uploadJSON($user, $tenant, $year, $filesArray, $files, $file) {
+	dmtransfer:upload1($user, $tenant, $year, $filesArray, $files, $file)
 };
 
 declare

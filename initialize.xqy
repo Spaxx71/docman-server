@@ -18,13 +18,23 @@ import module namespace repair="http://exist-db.org/xquery/repo/repair"
 	at "resource:org/exist/xquery/modules/expathrepo/repair.xql";
 
 declare function local:list-collections($Collection as xs:string) as xs:string* {
-	for $child in xmldb:get-child-collections($Collection)
-	let $childCollection := concat($Collection, '/', $child)
-	return
-		if (xmldb:collection-available($childCollection)) then
-			(local:list-collections($childCollection), $childCollection)
-		else
-			"Error: Collection " || $childCollection || " is listed but does not exist."
+	(: get-child-collections wirft "Failed to retrieve child collections",
+	   sobald eine Collection rwx------ einem anderen User gehört (token-store). :)
+	try {
+		for $child in xmldb:get-child-collections($Collection)
+		let $childCollection := concat($Collection, '/', $child)
+		return
+			try {
+				if (xmldb:collection-available($childCollection)) then
+					(local:list-collections($childCollection), $childCollection)
+				else
+					"Error: Collection " || $childCollection || " is listed but does not exist."
+			} catch * {
+				"Error: " || $err:description || " (" || $childCollection || ")"
+			}
+	} catch * {
+		"Error: " || $err:description || " (" || $Collection || ")"
+	}
 };
 
 declare function local:ensure-collection($path as xs:string) as xs:string {
@@ -66,7 +76,9 @@ declare function local:set-users($RootCollection as xs:string, $Owner as xs:stri
 	<collections>
 	{
 		for $Collection in (local:list-collections($RootCollection), xs:anyURI($RootCollection))
-		where not(starts-with(string($Collection), $RootCollection || '/data'))
+		where not(starts-with(string($Collection), 'Error:'))
+			and not(starts-with(string($Collection), $RootCollection || '/data'))
+			and not(starts-with(string($Collection), $RootCollection || '/token-store'))
 		return
 			<collection>
 			{ sm:chown ($Collection, $Owner) }
@@ -104,6 +116,12 @@ declare function local:set-rights($RootCollection as xs:string) as element(SetRi
 						sm:chmod($Collection, 'rwxr-xr-x')
 					else if (matches($Collection, $RootCollection||'/initialize$')) then
 						sm:chmod($Collection, 'rwxr-xr-x')
+					else if (starts-with($Collection, $RootCollection||'/token-store')) then
+						(
+							sm:chmod($Collection, 'rwx------'),
+							sm:chown(xs:anyURI($Collection), 'admin'),
+							sm:chgrp(xs:anyURI($Collection), 'dba')
+						)
 					else if (starts-with($Collection, $RootCollection||'/data')) then
 						sm:chmod($Collection, 'rwxrwx---')
 					else
@@ -121,7 +139,14 @@ declare function local:set-rights($RootCollection as xs:string) as element(SetRi
 						return ()
 					else
 						let $error :=
-							if (matches($WebUri, '^$') and matches($FileName, '^controller.xql$')) then
+							if (starts-with($WebUri, '/token-store')) then
+								let $_ := (
+									sm:chmod($FileUri, 'rw-------'),
+									sm:chown($FileUri, 'admin'),
+									sm:chgrp($FileUri, 'dba')
+								)
+								return ()
+							else if (matches($WebUri, '^$') and matches($FileName, '^controller.xql$')) then
 								let $_ := sm:chmod($FileUri, 'rwxr-xr-x')
 								return ()
 							else if (matches($WebUri, '^$')) then
@@ -155,8 +180,13 @@ declare function local:set-rights($RootCollection as xs:string) as element(SetRi
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^(module_document-intelligence\.xqm|document_intelligence_process\.xqy|document_intelligence_check\.xqy)$')) then
 								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
 								return ()
+							else if (matches($WebUri, '^/modules') and matches($FileName, '^module_auth\.xqm$')) then
+								(: Setuid: Bearer-Requests laufen als guest, Token-Store braucht erhöhte Rechte. :)
+								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
+								return ()
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^restxq-[a-z\-]+\.xqy$')) then
-								let $_ := sm:chmod($FileUri, 'rwxrwx--x')
+								(: Setuid: Bearer-API läuft bei eXist als guest; DB-Zugriff + App-Rechte über user:* :)
+								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^module_[a-z\-]+\.xqm$')) then
 								let $_ := sm:chmod($FileUri, 'rwxrwxr-x')
@@ -206,6 +236,43 @@ let $demoGroup := if (sm:group-exists('demo')) then () else sm:create-group('dem
 
 let $repair := repair:repair($CurrentRoot)
 let $FolderData := xmldb:create-collection($CurrentRoot, 'data')
+let $FolderTokenStore :=
+	try {
+		let $store-col :=
+			if (xmldb:collection-available($CurrentRoot || '/token-store')) then
+				$CurrentRoot || '/token-store'
+			else
+				xmldb:create-collection($CurrentRoot, 'token-store')
+		let $tokens-col :=
+			if (xmldb:collection-available($store-col || '/tokens')) then
+				$store-col || '/tokens'
+			else
+				xmldb:create-collection($store-col, 'tokens')
+		(: Drop legacy locations under /data/_auth or /auth-data if present. :)
+		let $drop-legacy :=
+			(
+				if (xmldb:collection-available($CurrentRoot || '/data/_auth')) then
+					try { xmldb:remove($CurrentRoot || '/data/_auth') } catch * { () }
+				else (),
+				if (xmldb:collection-available($CurrentRoot || '/auth-data')) then
+					try { xmldb:remove($CurrentRoot || '/auth-data') } catch * { () }
+				else ()
+			)
+		let $_ :=
+			(
+				sm:chmod(xs:anyURI($store-col), 'rwx------'),
+				sm:chown(xs:anyURI($store-col), 'admin'),
+				sm:chgrp(xs:anyURI($store-col), 'dba'),
+				sm:clear-acl(xs:anyURI($store-col)),
+				sm:chmod(xs:anyURI($tokens-col), 'rwx------'),
+				sm:chown(xs:anyURI($tokens-col), 'admin'),
+				sm:chgrp(xs:anyURI($tokens-col), 'dba'),
+				sm:clear-acl(xs:anyURI($tokens-col))
+			)
+		return $tokens-col
+	} catch * {
+		$CurrentRoot || '/token-store/tokens'
+	}
 let $FolderInit := local:ensure-collection($CurrentRoot || '/initialize')
 
 let $resSetRights := local:set-rights($CurrentRoot)

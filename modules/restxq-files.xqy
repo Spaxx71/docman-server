@@ -7,7 +7,7 @@ implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 This copy of Docman (a Document managgement an accounting system)
 is licensed under the Server Side Public License (SSPL), v 1 ("the License").
 
-See the License for details about distribution rights,
+    10|See the License for details about distribution rights,
 modification and transformation of it.
 
 ========================================================================
@@ -25,29 +25,70 @@ module namespace dmfiles="http://exist-db.org/apps/restxq/docman-files";
 import module namespace main="http://bintellix.com/docman/main" at "/db/apps/docman/modules/module_main.xqm";
 import module namespace tenant="http://bintellix.com/docman/tenant" at "/db/apps/docman/modules/module_tenant.xqm";
 import module namespace files="http://bintellix.com/docman/files" at "/db/apps/docman/modules/module_files.xqm";
+import module namespace di="http://bintellix.com/docman/document-intelligence" at "/db/apps/docman/modules/module_document-intelligence.xqm";
+import module namespace transfer="http://bintellix.com/docman/transfer" at "/db/apps/docman/modules/module_transfer.xqm";
 
 declare namespace rest="http://exquery.org/ns/restxq";
 declare namespace output="http://www.w3.org/2010/xslt-xquery-serialization";
 declare namespace http="http://expath.org/ns/http-client";
 
 declare function local:paper-folder($tenant as xs:string, $folder as xs:string) as xs:boolean {
-	$folder != ""
-	and not($folder = ("transfer", "trash"))
-	and not(matches($folder, "^[0-9]{4}$"))
-	and xmldb:collection-available($main:home-data || "/" || $tenant || "/" || $folder)
+	files:valid-folder($folder)
+	and xmldb:collection-available(files:collection($main:home-data, $tenant, $folder))
+};
+
+declare function local:ok-tenant($tenant as xs:string) as xs:boolean {
+	tenant:existsTenant($main:home-data, $tenant)
 };
 
 (:
-	GET /api/xml/tenants/{tenant}/files/{folder}
+	GET /api/xml/tenants/{tenant}/papers
 :)
 declare
 	%rest:GET
-	%rest:path("/docman/xml/tenants/{$tenant}/files/{$folder}")
+	%rest:path("/docman/xml/tenants/{$tenant}/papers")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmfiles:listFoldersXML($user as xs:string*, $tenant as xs:string) {
+	if (not(local:ok-tenant($tenant))) then
+		(
+			<rest:response>
+				<http:response status="404" message="Invalid tenant"/>
+			</rest:response>
+			,
+			<error>Invalid tenant id '{$tenant}'</error>
+		)
+	else
+		<CompanyPaperFiles version="1.0" tenantId="{$tenant}">
+		{
+			for $folder in files:list-folders($main:home-data, $tenant)
+			return <CompanyPaperFile>{$folder}</CompanyPaperFile>
+		}
+		</CompanyPaperFiles>
+};
+
+declare
+	%rest:GET
+	%rest:path("/docman/json/tenants/{$tenant}/papers")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmfiles:listFoldersJSON($user as xs:string*, $tenant as xs:string) {
+	dmfiles:listFoldersXML($user, $tenant)
+};
+
+(:
+	GET /api/xml/tenants/{tenant}/papers/{folder}
+:)
+declare
+	%rest:GET
+	%rest:path("/docman/xml/tenants/{$tenant}/papers/{$folder}")
 	%rest:query-param("user", "{$user}", "Guest")
 	%output:media-type("text/xml")
 	%output:method("xml")
 function dmfiles:listXML($user as xs:string*, $tenant as xs:string, $folder as xs:string) {
-	if (not(tenant:existsTenant($main:home-data, $tenant))) then
+	if (not(local:ok-tenant($tenant))) then
 		(
 			<rest:response>
 				<http:response status="404" message="Invalid tenant"/>
@@ -61,7 +102,7 @@ function dmfiles:listXML($user as xs:string*, $tenant as xs:string, $folder as x
 				<http:response status="404" message="Invalid folder"/>
 			</rest:response>
 			,
-			<error>Invalid company-paper folder '{$folder}'</error>
+			<error>Invalid papers folder '{$folder}'</error>
 		)
 	else
 		files:index($main:home-data, $tenant, $folder)
@@ -69,7 +110,7 @@ function dmfiles:listXML($user as xs:string*, $tenant as xs:string, $folder as x
 
 declare
 	%rest:GET
-	%rest:path("/docman/json/tenants/{$tenant}/files/{$folder}")
+	%rest:path("/docman/json/tenants/{$tenant}/papers/{$folder}")
 	%rest:query-param("user", "{$user}", "Guest")
 	%output:media-type("application/json")
 	%output:method("json")
@@ -78,15 +119,27 @@ function dmfiles:listJSON($user as xs:string*, $tenant as xs:string, $folder as 
 };
 
 (:
-	GET /api/xml/tenants/{tenant}/files/{folder}/{document}
+	POST /api/xml/tenants/{tenant}/papers/{folder} — multipart upload
 :)
 declare
-	%rest:GET
-	%rest:path("/docman/xml/tenants/{$tenant}/files/{$folder}/{$document}")
+	%rest:POST
+	%rest:path("/docman/xml/tenants/{$tenant}/papers/{$folder}")
+	%rest:consumes("multipart/form-data")
+	%rest:form-param("files[]", "{$filesArray}", "no files[]")
+	%rest:form-param("files", "{$files}", "no files")
+	%rest:form-param("file", "{$file}", "no file")
 	%rest:query-param("user", "{$user}", "Guest")
-	%output:method("binary")
-function dmfiles:fileXML($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
-	if (not(tenant:existsTenant($main:home-data, $tenant)) or not(local:paper-folder($tenant, $folder))) then
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmfiles:uploadXML(
+	$user as xs:string*,
+	$tenant as xs:string,
+	$folder as xs:string,
+	$filesArray,
+	$files,
+	$file
+) {
+	if (not(local:ok-tenant($tenant)) or not(files:valid-folder($folder)) or $folder = 'trash') then
 		(
 			<rest:response>
 				<http:response status="404" message="Not found"/>
@@ -95,7 +148,74 @@ function dmfiles:fileXML($user as xs:string*, $tenant as xs:string, $folder as x
 			<error>Not found</error>
 		)
 	else
-		let $filename := xs:anyURI($main:home-data || "/" || $tenant || "/" || $folder || "/" || $document)
+		let $collection := files:ensure-folder($main:home-data, $tenant, $folder)
+		let $year := files:accounts-year()
+		let $uploads := transfer:collect-uploads(($filesArray, $files, $file))
+		return
+			if (map:size($uploads) = 0) then
+				<files count="0">
+					<error>No multipart files received. Use form field files[].</error>
+				</files>
+			else
+				<files count="{map:size($uploads)}">
+				{
+					for $stored in transfer:store-uploads($collection, $uploads)
+					return
+						if ($stored/self::file) then
+							let $storename := string($stored/@filename)
+							let $intel := di:ensure-at($collection, $storename, '', '', $year)
+							return
+								<file
+									filename="{$storename}"
+									filenameOrig="{$stored/@filenameOrig}"
+									url="/api/xml/tenants/{$tenant}/papers/{$folder}/{$storename}"
+									contentType="{$stored/@contentType}"/>
+						else
+							$stored
+				}
+				</files>
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/json/tenants/{$tenant}/papers/{$folder}")
+	%rest:consumes("multipart/form-data")
+	%rest:form-param("files[]", "{$filesArray}", "no files[]")
+	%rest:form-param("files", "{$files}", "no files")
+	%rest:form-param("file", "{$file}", "no file")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmfiles:uploadJSON(
+	$user as xs:string*,
+	$tenant as xs:string,
+	$folder as xs:string,
+	$filesArray,
+	$files,
+	$file
+) {
+	dmfiles:uploadXML($user, $tenant, $folder, $filesArray, $files, $file)
+};
+
+(:
+	GET /api/xml/tenants/{tenant}/papers/{folder}/{document}
+:)
+declare
+	%rest:GET
+	%rest:path("/docman/xml/tenants/{$tenant}/papers/{$folder}/{$document}")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:method("binary")
+function dmfiles:fileXML($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
+	if (not(local:ok-tenant($tenant)) or not(local:paper-folder($tenant, $folder)) or di:is-sidecar($document)) then
+		(
+			<rest:response>
+				<http:response status="404" message="Not found"/>
+			</rest:response>
+			,
+			<error>Not found</error>
+		)
+	else
+		let $filename := xs:anyURI(files:collection($main:home-data, $tenant, $folder) || "/" || $document)
 		let $lower := lower-case(string($document))
 		let $mime :=
 			if (ends-with($lower, ".pdf")) then "application/pdf"
@@ -123,9 +243,116 @@ function dmfiles:fileXML($user as xs:string*, $tenant as xs:string, $folder as x
 
 declare
 	%rest:GET
-	%rest:path("/docman/json/tenants/{$tenant}/files/{$folder}/{$document}")
+	%rest:path("/docman/json/tenants/{$tenant}/papers/{$folder}/{$document}")
 	%rest:query-param("user", "{$user}", "Guest")
 	%output:method("binary")
 function dmfiles:fileJSON($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
 	dmfiles:fileXML($user, $tenant, $folder, $document)
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/xml/tenants/{$tenant}/papers/{$folder}/{$document}/rename")
+	%rest:query-param("user", "{$user}", "Guest")
+	%rest:query-param("name", "{$name}", "")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmfiles:renameXML($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string, $name as xs:string*) {
+	if (not(local:ok-tenant($tenant)) or not(local:paper-folder($tenant, $folder))) then
+		(
+			<rest:response>
+				<http:response status="404" message="Not found"/>
+			</rest:response>
+			,
+			<error>Not found</error>
+		)
+	else
+		files:rename($main:home-data, $tenant, $folder, $document, string(($name)[1]))
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/json/tenants/{$tenant}/papers/{$folder}/{$document}/rename")
+	%rest:query-param("user", "{$user}", "Guest")
+	%rest:query-param("name", "{$name}", "")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmfiles:renameJSON($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string, $name as xs:string*) {
+	dmfiles:renameXML($user, $tenant, $folder, $document, $name)
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/xml/tenants/{$tenant}/papers/{$folder}/{$document}/trash")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmfiles:trashXML($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
+	try {
+		files:toTrash($main:home-data, $tenant, $folder, $document)
+	} catch * {
+		(
+			<rest:response>
+				<http:response status="400" message="Trash failed"/>
+			</rest:response>
+			,
+			<error>{$err:description}</error>
+		)
+	}
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/json/tenants/{$tenant}/papers/{$folder}/{$document}/trash")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmfiles:trashJSON($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
+	dmfiles:trashXML($user, $tenant, $folder, $document)
+};
+
+declare
+	%rest:GET
+	%rest:path("/docman/xml/tenants/{$tenant}/papers/{$folder}/{$document}/intelligence")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmfiles:intelGetXML($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
+	if (not(local:ok-tenant($tenant)) or not(local:paper-folder($tenant, $folder))) then
+		<error>Not found</error>
+	else
+		di:load-at(files:collection($main:home-data, $tenant, $folder), $document)
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/xml/tenants/{$tenant}/papers/{$folder}/{$document}/intelligence")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmfiles:intelPostXML($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
+	if (not(local:ok-tenant($tenant)) or not(local:paper-folder($tenant, $folder))) then
+		<error>Not found</error>
+	else
+		di:refresh-at(files:collection($main:home-data, $tenant, $folder), $document, files:accounts-year())
+};
+
+declare
+	%rest:GET
+	%rest:path("/docman/json/tenants/{$tenant}/papers/{$folder}/{$document}/intelligence")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmfiles:intelGetJSON($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
+	dmfiles:intelGetXML($user, $tenant, $folder, $document)
+};
+
+declare
+	%rest:POST
+	%rest:path("/docman/json/tenants/{$tenant}/papers/{$folder}/{$document}/intelligence")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmfiles:intelPostJSON($user as xs:string*, $tenant as xs:string, $folder as xs:string, $document as xs:string) {
+	dmfiles:intelPostXML($user, $tenant, $folder, $document)
 };

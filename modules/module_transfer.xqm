@@ -85,6 +85,127 @@ declare function transfer:safe-name($name as xs:string) as xs:string {
 	return (if ($clean = '') then 'datei' else $clean) || $ext
 };
 
+declare function transfer:mime-for($name as xs:string) as xs:string {
+	let $lower := lower-case($name)
+	return
+		if (ends-with($lower, '.pdf')) then 'application/pdf'
+		else if (ends-with($lower, '.png')) then 'image/png'
+		else if (ends-with($lower, '.gif')) then 'image/gif'
+		else if (ends-with($lower, '.jpg') or ends-with($lower, '.jpeg')) then 'image/jpeg'
+		else if (ends-with($lower, '.tif') or ends-with($lower, '.tiff')) then 'image/tiff'
+		else if (ends-with($lower, '.txt') or ends-with($lower, '.csv')) then 'text/plain'
+		else if (ends-with($lower, '.xml')) then 'application/xml'
+		else 'application/octet-stream'
+};
+
+(: Erlaubte Upload-Endung (case-insensitive). :)
+declare function transfer:split-upload-name($filenameOrig as xs:string) as map(*) {
+	let $base := replace(local:decode-filename($filenameOrig), '.*/', '')
+	let $groups := subsequence(
+		analyze-string($base, '^(.*)(\.(pdf|tif|tiff|png|gif|jpg|jpeg|txt|csv|xml))$', 'i')//fn:group,
+		1
+	)
+	let $stem := transfer:safe-stem(string($groups[1]))
+	let $ext := lower-case(string($groups[2][last()]))
+	return map {
+		'stem': $stem,
+		'ext': $ext,
+		'ok': $stem != '' and $ext != ''
+	}
+};
+
+declare function transfer:unique-store-name($collection as xs:string, $stem as xs:string, $ext as xs:string) as xs:string {
+	if (
+		not(doc-available($collection || '/' || $stem || $ext))
+		and not(util:binary-doc-available($collection || '/' || $stem || $ext))
+	) then
+		$stem || $ext
+	else
+		let $suffix :=
+			(
+				for $i in 1 to 10000
+				let $candidate := $stem || '-' || $i || $ext
+				where not(doc-available($collection || '/' || $candidate))
+					and not(util:binary-doc-available($collection || '/' || $candidate))
+				return '-' || $i
+			)[1]
+		return $stem || (if (exists($suffix)) then $suffix else '-1') || $ext
+};
+
+(: Multipart-Map (Dateiname → Binary) in Collection speichern. :)
+declare function transfer:store-uploads($collection as xs:string, $uploads as map(*)) as element()* {
+	for $filenameOrig in map:keys($uploads)
+	let $parts := transfer:split-upload-name(string($filenameOrig))
+	return
+		if (not($parts?ok)) then
+			<error>File with name '{$filenameOrig}' could not be stored.</error>
+		else
+			let $data := $uploads($filenameOrig)
+			let $storename := transfer:unique-store-name($collection, $parts?stem, $parts?ext)
+			let $mime := transfer:mime-for($storename)
+			let $store := xmldb:store($collection, $storename, $data, $mime)
+			return
+				<file
+					filename="{$storename}"
+					filenameOrig="{$filenameOrig}"
+					contentType="{$mime}"
+					stored="{$store}"/>
+};
+
+(: form-param kann Map, Default-String oder leer sein. :)
+declare function transfer:upload-map($param as item()*) as map(*) {
+	if (empty($param)) then map {}
+	else if (count($param) = 1 and $param instance of map(*)) then $param
+	else if (
+		count($param) = 1
+		and $param instance of xs:string
+		and string($param) = ('', 'no files', 'no files[]', 'no file', 'unknown', '()')
+	) then map {}
+	else
+		map:merge(
+			for $item in $param
+			return
+				if ($item instance of map(*)) then $item
+				else map {}
+		)
+};
+
+declare function transfer:merge-upload-maps($params as item()*) as map(*) {
+	map:merge(
+		for $param in $params
+		return transfer:upload-map($param)
+	)
+};
+
+(: Fallback, falls RESTXQ-form-param die Binaries nicht bindet. :)
+declare function transfer:request-upload-map($field as xs:string) as map(*) {
+	try {
+		let $names := request:get-uploaded-file-name($field)
+		let $data := request:get-uploaded-file-data($field)
+		return
+			if (empty($names)) then map {}
+			else
+				map:merge(
+					for $name at $pos in $names
+					return map:entry(string($name), $data[$pos])
+				)
+	} catch * {
+		map {}
+	}
+};
+
+declare function transfer:collect-uploads($form-params as item()*) as map(*) {
+	let $from-form := transfer:merge-upload-maps($form-params)
+	return
+		if (map:size($from-form) gt 0) then $from-form
+		else
+			map:merge((
+				transfer:request-upload-map('files[]'),
+				transfer:request-upload-map('files'),
+				transfer:request-upload-map('file')
+			))
+};
+
 (: Sidecar nur noch als .dm.xml, passend zu @source. :)
 declare function local:dm-sidecar($collection as xs:string, $file as xs:string) as xs:string {
 	let $names := (di:stem($file) || '.dm.xml', $file || '.dm.xml')

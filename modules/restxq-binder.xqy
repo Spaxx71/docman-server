@@ -29,6 +29,8 @@ import module namespace binder="http://bintellix.com/docman/binder" at "/db/apps
 import module namespace document="http://bintellix.com/docman/document" at "/db/apps/docman/modules/module_document.xqm";
 import module namespace datev="http://bintellix.com/docman/datev" at "/db/apps/docman/modules/module_datev.xqm";
 import module namespace user="http://bintellix.com/docman/user" at "/db/apps/docman/modules/module_user.xqm";
+import module namespace transfer="http://bintellix.com/docman/transfer" at "/db/apps/docman/modules/module_transfer.xqm";
+import module namespace di="http://bintellix.com/docman/document-intelligence" at "/db/apps/docman/modules/module_document-intelligence.xqm";
 
 declare namespace rest="http://exquery.org/ns/restxq";
 declare namespace output="http://www.w3.org/2010/xslt-xquery-serialization";
@@ -195,6 +197,104 @@ function dmbinder:listArchiveFilesXML($user as xs:string*, $tenant as xs:string,
 		(
 			<rest:response>
 				<http:response status="400" message="Binder files failed"/>
+			</rest:response>
+			,
+			<error>{$err:code, $err:description}</error>
+		)
+	}
+};
+
+(:
+GET /xml/tenants/{tenant}/years/{year}/binders/{binder}/files/{file}
+Rohdatei aus dem Archivordner (auch ohne Sidecar).
+:)
+declare
+	%rest:GET
+	%rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/binders/{$binder}/files/{$file}")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:method("binary")
+function dmbinder:getArchiveFileXML($user as xs:string*, $tenant as xs:string, $year as xs:integer, $binder as xs:string, $file as xs:string) {
+	try {
+		if (di:is-sidecar($file)) then
+			(
+				<rest:response>
+					<http:response status="404" message="Not found"/>
+				</rest:response>
+				,
+				<error>Not found</error>
+			)
+		else
+			let $path := binder:archiveFilePath($main:home-data, $tenant, string($year), $binder, $file)
+			let $mime := transfer:mime-for($file)
+			return
+			(
+				<rest:response xmlns:rest="http://exquery.org/ns/restxq">
+					<output:serialization-parameters xmlns:output="http://www.w3.org/2010/xslt-xquery-serialization">
+						<output:method value="binary"/>
+						<output:media-type value="{$mime}"/>
+					</output:serialization-parameters>
+					<http:response status="200">
+						<http:header name="Content-Type" value="{$mime}"/>
+						<http:header name="Content-Disposition" value="inline"/>
+					</http:response>
+				</rest:response>
+				,
+				util:binary-doc(xs:anyURI($path))
+			)
+	}
+	catch * {
+		(
+			<rest:response>
+				<http:response status="404" message="Not found"/>
+			</rest:response>
+			,
+			<error>{$err:code, $err:description}</error>
+		)
+	}
+};
+
+(:
+POST /xml/tenants/{tenant}/years/{year}/binders/{binder}/files/{file}/rename?name=…
+:)
+declare
+	%rest:POST
+	%rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/binders/{$binder}/files/{$file}/rename")
+	%rest:query-param("user", "{$user}", "Guest")
+	%rest:query-param("name", "{$name}", "")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmbinder:renameArchiveFileXML($user as xs:string*, $tenant as xs:string, $year as xs:integer, $binder as xs:string, $file as xs:string, $name as xs:string*) {
+	try {
+		return binder:renameArchiveFile($main:home-data, $tenant, string($year), $binder, $file, string(($name[1], '')[1]))
+	}
+	catch * {
+		(
+			<rest:response>
+				<http:response status="400" message="Rename failed"/>
+			</rest:response>
+			,
+			<error>{$err:code, $err:description}</error>
+		)
+	}
+};
+
+(:
+POST /xml/tenants/{tenant}/years/{year}/binders/{binder}/files/{file}/trash
+:)
+declare
+	%rest:POST
+	%rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/binders/{$binder}/files/{$file}/trash")
+	%rest:query-param("user", "{$user}", "Guest")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmbinder:trashArchiveFileXML($user as xs:string*, $tenant as xs:string, $year as xs:integer, $binder as xs:string, $file as xs:string) {
+	try {
+		return binder:trashArchiveFile($main:home-data, $tenant, string($year), $binder, $file)
+	}
+	catch * {
+		(
+			<rest:response>
+				<http:response status="400" message="Trash failed"/>
 			</rest:response>
 			,
 			<error>{$err:code, $err:description}</error>

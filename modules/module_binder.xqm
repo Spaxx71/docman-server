@@ -32,6 +32,16 @@ declare function local:is-sidecar($name as xs:string) as xs:boolean {
 	di:is-sidecar($name)
 };
 
+(: Nur DI-Sidecars ausblenden; Process-.dm.xml bleiben für die Vorgangsliste. :)
+declare function local:is-di-sidecar($collection as xs:string, $name as xs:string) as xs:boolean {
+	if (not(ends-with($name, '.dm.xml'))) then
+		false()
+	else if (not(doc-available($collection || '/' || $name))) then
+		true()
+	else
+		exists(doc($collection || '/' || $name)/DocmanIntelligence)
+};
+
 declare function local:archive-path($home-data as xs:string, $tenant as xs:string, $year as xs:string, $binder as xs:string) as xs:string {
 	$home-data || '/' || $tenant || '/' || $year || '/' || $binder
 };
@@ -91,7 +101,7 @@ declare function local:remove-related-xml($collection as xs:string, $file as xs:
 		}
 };
 
-(: Alle Nicht-Sidecar-Dateien rekursiv, inkl. Unterordner. :)
+(: Rohdateien rekursiv; Process-.dm.xml und DI-Sidecars werden ausgelassen. :)
 declare function local:collect-files($collection as xs:string, $rel as xs:string) as element(File)* {
 	(
 		for $name in xmldb:get-child-resources($collection)
@@ -113,7 +123,7 @@ declare function local:collect-files($collection as xs:string, $rel as xs:string
 declare function local:collect-sidecars($collection as xs:string) as xs:string* {
 	(
 		for $name in xmldb:get-child-resources($collection)
-		where local:is-sidecar($name)
+		where local:is-di-sidecar($collection, $name)
 		return $collection || '::' || $name
 		,
 		for $child in xmldb:get-child-collections($collection)
@@ -167,16 +177,138 @@ declare function binder:listArchiveFiles($home-data as xs:string, $tenant as xs:
 			error(xs:QName('binder:Missing'), concat('Ordner fehlt: ', $folder))
 		else
 			let $files := local:collect-files($path, '')
+			(: Wie Transfer: Sidecars bei Bedarf anlegen, Dateien auch ohne Sidecar listen. :)
+			let $ready :=
+				for $file in $files
+				let $name := string($file/@name)
+				let $rel := string($file/@folder)
+				let $col := if ($rel = '') then $path else $path || '/' || $rel
+				return
+					if (di:is-document($name)) then
+						di:ensure-at($col, $name, '', '', xs:integer($year))
+					else ()
 			let $stats := local:archive-stats($path)
 			return
 				<ArchiveFiles version="1.0" tenant="{$tenant}" year="{$year}" binder="{$folder}"
 					files="{$stats?files}" size="{$stats?size}" sidecars="{$stats?sidecars}" empty="{$stats?empty}">
 				{
 					for $file in $files
-					order by string($file/@folder), string($file/@name)
-					return $file
+					let $name := string($file/@name)
+					let $rel := string($file/@folder)
+					let $col := if ($rel = '') then $path else $path || '/' || $rel
+					order by $rel, $name
+					return
+						<File name="{$name}"
+							folder="{$rel}"
+							size="{$file/@size}"
+							created="{$file/@created}">
+							{ if (count($ready) ge 0) then di:summary-at($col, $name) else () }
+							{ di:load-at($col, $name)[self::DocmanIntelligence] }
+						</File>
 				}
 				</ArchiveFiles>
+};
+
+declare function binder:renameArchiveFile(
+	$home-data as xs:string,
+	$tenant as xs:string,
+	$year as xs:string,
+	$binder as xs:string,
+	$file as xs:string,
+	$name as xs:string
+) {
+	let $folder := normalize-space($binder)
+	let $from := normalize-space($file)
+	let $to := normalize-space($name)
+	let $root := local:archive-path($home-data, $tenant, $year, $folder)
+	let $path := local:find-file-collection($root, $from)
+	let $pattern := '[A-Za-z0-9_\-\.]+\.(pdf|tif|tiff|png|gif|jpg|jpeg|txt|csv|xml)'
+	return
+		if (not(local:deletable-archive-name($folder))) then
+			error(xs:QName('binder:InvalidName'), concat('Ungültiger Ordnername: ', $folder))
+		else if ($from = '' or local:is-sidecar($from) or local:is-sidecar($to)) then
+			error(xs:QName('binder:InvalidFile'), concat('Ungültige Datei: ', $from))
+		else if (not(matches($to, $pattern))) then
+			error(xs:QName('binder:InvalidFile'), concat('Ungültiger Dateiname: ', $to))
+		else if (empty($path)) then
+			error(xs:QName('binder:FileMissing'), concat('Datei fehlt: ', $from))
+		else if (exists(index-of(xmldb:get-child-resources($path), $to))) then
+			error(xs:QName('binder:Exists'), concat('Dateiname existiert bereits: ', $to))
+		else
+			let $rename := xmldb:rename($path, $from, $to)
+			let $companion := di:follow-at($path, $from, $to)
+			return <result from="{$from}" to="{$to}" binder="{$folder}" status="{$rename}"/>
+};
+
+declare function binder:trashArchiveFile(
+	$home-data as xs:string,
+	$tenant as xs:string,
+	$year as xs:string,
+	$binder as xs:string,
+	$file as xs:string
+) {
+	let $folder := normalize-space($binder)
+	let $name := normalize-space($file)
+	let $root := local:archive-path($home-data, $tenant, $year, $folder)
+	let $path := local:find-file-collection($root, $name)
+	let $trash := $home-data || '/' || $tenant || '/trash'
+	return
+		if (not(local:deletable-archive-name($folder))) then
+			error(xs:QName('binder:InvalidName'), concat('Ungültiger Ordnername: ', $folder))
+		else if ($name = '' or local:is-sidecar($name)) then
+			error(xs:QName('binder:InvalidFile'), concat('Ungültige Datei: ', $name))
+		else if (empty($path)) then
+			error(xs:QName('binder:FileMissing'), concat('Datei fehlt: ', $name))
+		else
+			let $ensure-trash :=
+				if (xmldb:collection-available($trash)) then ()
+				else xmldb:create-collection($home-data || '/' || $tenant, 'trash')
+			let $target :=
+				if (empty(index-of(xmldb:get-child-resources($trash), $name))) then $name
+				else
+					let $stem := replace($name, '\.[^.]+$', '')
+					let $ext := if (contains($name, '.')) then '.' || replace($name, '^.*\.', '') else ''
+					return $stem || '_' || format-dateTime(current-dateTime(), '[Y0001][M01][D01][H01][m01][s01]') || $ext
+			let $prepare := if ($target = $name) then () else xmldb:rename($path, $name, $target)
+			let $sidecar := di:locate($path, $target)
+			let $moved := xmldb:move($path, $trash, $target)
+			let $side :=
+				if ($sidecar = '') then
+					di:ensure-at($trash, $target, '', '', xs:integer($year))
+				else
+					let $new-side := di:stem($target) || '.dm.xml'
+					let $moved-side := xmldb:move($path, $trash, $sidecar)
+					let $side-rename :=
+						if ($sidecar = $new-side) then ()
+						else if (doc-available($trash || '/' || $new-side)) then ()
+						else xmldb:rename($trash, $sidecar, $new-side)
+					let $final-side := if (doc-available($trash || '/' || $new-side)) then $new-side else $sidecar
+					let $node := doc($trash || '/' || $final-side)/DocmanIntelligence
+					let $src := if (exists($node/@source)) then update value $node/@source with $target else ()
+					return $moved-side
+			return <result from="{$name}" to="{$target}" binder="{$folder}" trash="trash" status="{$moved}"/>
+};
+
+declare function binder:archiveFilePath(
+	$home-data as xs:string,
+	$tenant as xs:string,
+	$year as xs:string,
+	$binder as xs:string,
+	$file as xs:string
+) as xs:string {
+	let $folder := normalize-space($binder)
+	let $name := normalize-space($file)
+	let $root := local:archive-path($home-data, $tenant, $year, $folder)
+	let $path := local:find-file-collection($root, $name)
+	return
+		if (not(local:deletable-archive-name($folder))) then
+			error(xs:QName('binder:InvalidName'), concat('Ungültiger Ordnername: ', $folder))
+		else if ($name = '' or local:is-sidecar($name)) then
+			error(xs:QName('binder:InvalidFile'), concat('Ungültige Datei: ', $name))
+		else if (empty($path)) then
+			error(xs:QName('binder:FileMissing'), concat('Datei fehlt: ', $name))
+		else
+			$path || '/' || $name
 };
 
 declare function binder:moveFileToTransfer(

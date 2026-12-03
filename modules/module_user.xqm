@@ -22,14 +22,22 @@ xquery version "3.1";
 
 module namespace user = "http://bintellix.com/docman/user";
 
+import module namespace auth = "http://bintellix.com/docman/auth" at "/db/apps/docman/modules/module_auth.xqm";
+
 declare namespace docman = "http://docman.bintellix.com";
 
 declare function user:currentUsername() as xs:string {
-	string(sm:id()/sm:id/sm:real/sm:username)
+	auth:request-username()
 };
 
 declare function user:isDba() as xs:boolean {
-	sm:id()/sm:id/sm:real/sm:groups/sm:group = 'dba'
+	let $username := user:currentUsername()
+	let $sm-name := normalize-space(string(sm:id()/sm:id/sm:real/sm:username))
+	return
+		if (sm:is-authenticated() and lower-case($sm-name) = lower-case($username) and $sm-name != '') then
+			sm:id()/sm:id/sm:real/sm:groups/sm:group = 'dba'
+		else
+			auth:user-groups($username) = 'dba'
 };
 
 (: sm:is-account-enabled is only allowed for a DBA or the account itself. :)
@@ -363,11 +371,20 @@ declare function user:deleteAccount($username as xs:string) as element(deleted) 
 
 declare function user:getUser($dm-home-data, $tenant) as node()? {
 	let $username := user:currentUsername()
+	let $sm-name := normalize-space(string(sm:id()/sm:id/sm:real/sm:username))
+	let $via-basic := sm:is-authenticated() and lower-case($sm-name) = lower-case($username) and lower-case($username) != 'guest'
+	let $enabled :=
+		try { sm:is-account-enabled($username) } catch * { true() }
+	let $groups :=
+		if ($via-basic) then
+			sm:id()/sm:id/sm:real/sm:groups/sm:group
+		else
+			auth:user-groups($username)
 	return
-	<User version="1.0" id="{$username}" isAuthenticated="{sm:is-authenticated()}" isEnabled="{sm:is-account-enabled($username)}" isDba="{user:isDba()}">
+	<User version="1.0" id="{$username}" isAuthenticated="{$via-basic or ($username != 'guest')}" isEnabled="{$enabled}" isDba="{user:isDba()}">
 		<Groups>
 		{
-			for $group in sm:id()/sm:id/sm:real/sm:groups/sm:group
+			for $group in $groups
 			return <Group id="{$group}"/>
 		}
 		</Groups>

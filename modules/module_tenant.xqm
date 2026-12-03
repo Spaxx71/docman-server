@@ -27,6 +27,7 @@ module namespace tenant = "http://bintellix.com/docman/tenant";
 declare namespace docman = "http://docman.bintellix.com";
 
 import module namespace user = "http://bintellix.com/docman/user" at "/db/apps/docman/modules/module_user.xqm";
+import module namespace files = "http://bintellix.com/docman/files" at "/db/apps/docman/modules/module_files.xqm";
 
 declare function tenant:existsTenant($dm-home-data as xs:string, $tenant-id as xs:string) as xs:boolean {
 	let $collection := $dm-home-data
@@ -103,10 +104,7 @@ declare function tenant:getTenant($dm-home-data as xs:string, $tenant-id as xs:s
 		}
 		<CompanyPaperFiles>
 		{
-			let $folders := xmldb:get-child-collections($dm-home-data||'/'||$tenant-id)
-			for $folder in $folders
-			where not($folder = ('transfer')) and not(matches($folder,'[0-9]{4}'))
-			order by $folder descending
+			for $folder in files:list-folders($dm-home-data, $tenant-id)
 			return
 				<CompanyPaperFile>{$folder}</CompanyPaperFile>
 		}
