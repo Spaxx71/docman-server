@@ -5,7 +5,7 @@ This script might be tested at:
 
 /rest/db/apps/docman/upgrade.xqy
 
-https://docman.bintellix.com/exist-backend/rest/db/apps/docman/upgrade.xqy
+/exist-backend/rest/db/apps/docman/upgrade.xqy
 :)
 
 declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";
