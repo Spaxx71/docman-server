@@ -27,7 +27,7 @@ import module namespace account="http://bintellix.com/docman/account" at "/db/ap
 
 (: 
 
-https://docman.bintellix.com/app/bintellix/accounts/datev-export.csv?type=ledger_account
+/app/bintellix/accounts/datev-export.csv?type=ledger_account
 
 :)
 

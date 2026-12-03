@@ -22,6 +22,8 @@ xquery version "3.1";
 
 module namespace main = "http://bintellix.com/docman/main";
 
+declare namespace request = "http://exist-db.org/xquery/request";
+
 declare variable $main:deployment-uri := '/db/apps/docman/deployment.xml';
 
 declare function main:configured-path($name as xs:string, $fallback as xs:string) as xs:string {
@@ -32,6 +34,21 @@ declare function main:configured-path($name as xs:string, $fallback as xs:string
             ''
     return
         if ($configured ne '') then $configured else $fallback
+};
+
+declare function main:request-origin() as xs:string {
+    let $configured := main:configured-path('origin', '')
+    return
+        if ($configured ne '') then replace($configured, '/+$', '')
+        else
+            try {
+                let $proto := lower-case(normalize-space(request:get-header('X-Forwarded-Proto')))
+                let $host := normalize-space(request:get-header('Host'))
+                let $scheme := if ($proto = ('http', 'https')) then $proto else 'https'
+                return if ($host eq '') then '' else concat($scheme, '://', $host)
+            } catch * {
+                ''
+            }
 };
 
 (: Proxy-Pfade, solange deployment.xml fehlt. Das Test-XAR legt die Datei mit den eXist-Pfaden an. :)

@@ -7,8 +7,8 @@ alwaysApply: true
 
 Quellen von `docman-server/` nach eXist nur per WebDAV legen. Kein SSH, kein Shell-Login auf dem Server, kein eXide für den Transfer.
 
-- Ziel: `https://docman.bintellix.com/exist-backend/webdav/db/apps/docman/`
-- Konto `admin`, Passwort aus dem Schlüsselbund: `security find-internet-password -s docman.bintellix.com -a admin -w`
+- Ziel: `/exist-backend/webdav/db/apps/docman/`
+- Konto und Host aus `DOCMAN_USER` und `DOCMAN_HOST`. Passwort aus dem Schlüsselbund: `security find-internet-password -s "$DOCMAN_HOST" -a "$DOCMAN_USER" -w`
 - Transfer ausführen mit `deploy-webdav.sh` im Docman-Root. Das Skript legt per PUT ab: `module_*`, `restxq-*`, `*.xsd` und `initialize.xqy`.
 - Nicht hochladen: `data/`, `intelligence/`, `dist/`, `webapp/`, `__contents__.xml`
 

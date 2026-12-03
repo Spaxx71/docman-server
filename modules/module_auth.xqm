@@ -115,13 +115,25 @@ declare function auth:credential-usable($credential as xs:string) as xs:boolean 
 		exists(auth:find-token-by-plaintext(auth:bearer-token($credential)))
 };
 
-declare function auth:effective-authorization($authorization as xs:string*) as xs:string? {
-	let $candidates := auth:credential-candidates($authorization)
+declare function auth:pick-credential($candidates as xs:string*) as xs:string? {
 	let $usable :=
 		for $c in $candidates
 		where auth:credential-usable($c)
 		return $c
 	return ($usable, $candidates)[1]
+};
+
+declare function auth:effective-authorization($authorization as xs:string*) as xs:string? {
+	auth:pick-credential(auth:credential-candidates($authorization))
+};
+
+(: $extra: Werte aus RESTXQ-Header-Parametern. request:get-header() sieht sie in RESTXQ oft nicht. :)
+declare function auth:effective-authorization($authorization as xs:string*, $extra as xs:string*) as xs:string? {
+	auth:pick-credential((
+		auth:credential-candidates($authorization),
+		for $raw in $extra
+		return auth:as-credential($raw)
+	))
 };
 
 declare function auth:bearer-token($authorization as xs:string?) as xs:string? {

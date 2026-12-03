@@ -30,14 +30,24 @@ declare function user:currentUsername() as xs:string {
 	auth:request-username()
 };
 
+declare function user:username-from($credentials as xs:string*) as xs:string {
+	(: RESTXQ hat kein Request-Objekt, request:get-header() ist leer.
+	   Der Token kommt als Header-Parameter der Resource-Funktion. :)
+	auth:resolve-username(auth:effective-authorization((), $credentials))
+};
+
 declare function user:isDba() as xs:boolean {
-	let $username := user:currentUsername()
+	user:isDba-user(user:currentUsername())
+};
+
+declare function user:isDba-user($username as xs:string) as xs:boolean {
+	let $name := normalize-space($username)
 	let $sm-name := normalize-space(string(sm:id()/sm:id/sm:real/sm:username))
 	return
-		if (sm:is-authenticated() and lower-case($sm-name) = lower-case($username) and $sm-name != '') then
+		if (sm:is-authenticated() and lower-case($sm-name) = lower-case($name) and $sm-name != '') then
 			sm:id()/sm:id/sm:real/sm:groups/sm:group = 'dba'
 		else
-			auth:user-groups($username) = 'dba'
+			auth:user-groups($name) = 'dba'
 };
 
 (: sm:is-account-enabled is only allowed for a DBA or the account itself. :)
@@ -89,25 +99,37 @@ declare function user:hasPermission(
 	$id as xs:string?,
 	$need as xs:string
 ) as xs:boolean {
-	if (user:isDba()) then
-		true()
-	else
-		let $access := user:accessNode($dm-home-data, $tenant)
-		let $username := user:currentUsername()
-		let $node := user:accessUsers($access)[@id = $username]
-		return
-			if (empty($node)) then
-				false()
-			else if (empty($node/Permissions)) then
-				true()
-			else
-				let $perm :=
-					if (normalize-space($id) != '') then
-						$node/Permissions/Permission[@type = $type and @id = $id]
-					else
-						$node/Permissions/Permission[@type = $type and (empty(@id) or normalize-space(@id) = '')]
-				return
-					exists($perm) and user:hasRightFlag(string($perm/@rights), $need)
+	user:hasPermission($dm-home-data, $tenant, $type, $id, $need, ())
+};
+
+declare function user:hasPermission(
+	$dm-home-data as xs:string,
+	$tenant as xs:string,
+	$type as xs:string,
+	$id as xs:string?,
+	$need as xs:string,
+	$credentials as xs:string*
+) as xs:boolean {
+	let $username := user:username-from($credentials)
+	return
+		if (user:isDba-user($username)) then
+			true()
+		else
+			let $access := user:accessNode($dm-home-data, $tenant)
+			let $node := user:accessUsers($access)[@id = $username]
+			return
+				if (empty($node)) then
+					false()
+				else if (empty($node/Permissions)) then
+					true()
+				else
+					let $perm :=
+						if (normalize-space($id) != '') then
+							$node/Permissions/Permission[@type = $type and @id = $id]
+						else
+							$node/Permissions/Permission[@type = $type and (empty(@id) or normalize-space(@id) = '')]
+					return
+						exists($perm) and user:hasRightFlag(string($perm/@rights), $need)
 };
 
 declare function user:requirePermission(
@@ -117,7 +139,18 @@ declare function user:requirePermission(
 	$id as xs:string?,
 	$need as xs:string
 ) as empty-sequence() {
-	if (user:hasPermission($dm-home-data, $tenant, $type, $id, $need)) then ()
+	user:requirePermission($dm-home-data, $tenant, $type, $id, $need, ())
+};
+
+declare function user:requirePermission(
+	$dm-home-data as xs:string,
+	$tenant as xs:string,
+	$type as xs:string,
+	$id as xs:string?,
+	$need as xs:string,
+	$credentials as xs:string*
+) as empty-sequence() {
+	if (user:hasPermission($dm-home-data, $tenant, $type, $id, $need, $credentials)) then ()
 	else
 		(: Kein Prefixed-QName — xs:QName('docman:…') ist in manchen eXist-Kontexten XPST0081. :)
 		fn:error(
@@ -222,7 +255,17 @@ declare function user:assignTenantUser(
 	$username as xs:string,
 	$permissions as element(Permissions)?
 ) as element(Users) {
-	let $_ := user:requirePermission($dm-home-data, $tenant, 'user-access', (), 'CHANGE')
+	user:assignTenantUser($dm-home-data, $tenant, $username, $permissions, ())
+};
+
+declare function user:assignTenantUser(
+	$dm-home-data as xs:string,
+	$tenant as xs:string,
+	$username as xs:string,
+	$permissions as element(Permissions)?,
+	$credentials as xs:string*
+) as element(Users) {
+	let $_ := user:requirePermission($dm-home-data, $tenant, 'user-access', (), 'CHANGE', $credentials)
 	let $name := normalize-space($username)
 	return
 		if ($name = '' or not(sm:user-exists($name))) then
@@ -246,7 +289,17 @@ declare function user:updateTenantUserPermissions(
 	$username as xs:string,
 	$permissions as element(Permissions)?
 ) as element(Users) {
-	let $_ := user:requirePermission($dm-home-data, $tenant, 'user-access', (), 'CHANGE')
+	user:updateTenantUserPermissions($dm-home-data, $tenant, $username, $permissions, ())
+};
+
+declare function user:updateTenantUserPermissions(
+	$dm-home-data as xs:string,
+	$tenant as xs:string,
+	$username as xs:string,
+	$permissions as element(Permissions)?,
+	$credentials as xs:string*
+) as element(Users) {
+	let $_ := user:requirePermission($dm-home-data, $tenant, 'user-access', (), 'CHANGE', $credentials)
 	let $name := normalize-space($username)
 	let $access := user:accessNode($dm-home-data, $tenant)
 	let $group-id := user:groupId($access, $tenant)
@@ -262,7 +315,16 @@ declare function user:updateTenantUserPermissions(
 };
 
 declare function user:removeTenantUser($dm-home-data as xs:string, $tenant as xs:string, $username as xs:string) as element(Users) {
-	let $_ := user:requirePermission($dm-home-data, $tenant, 'user-access', (), 'CHANGE')
+	user:removeTenantUser($dm-home-data, $tenant, $username, ())
+};
+
+declare function user:removeTenantUser(
+	$dm-home-data as xs:string,
+	$tenant as xs:string,
+	$username as xs:string,
+	$credentials as xs:string*
+) as element(Users) {
+	let $_ := user:requirePermission($dm-home-data, $tenant, 'user-access', (), 'CHANGE', $credentials)
 	let $name := normalize-space($username)
 	let $access := user:accessNode($dm-home-data, $tenant)
 	let $group-id := user:groupId($access, $tenant)
@@ -271,10 +333,18 @@ declare function user:removeTenantUser($dm-home-data as xs:string, $tenant as xs
 	return user:listTenantUsers($dm-home-data, $tenant)
 };
 
+declare function user:require-dba($credentials as xs:string*) as empty-sequence() {
+	if (user:isDba-user(user:username-from($credentials))) then ()
+	else fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
+};
+
 declare function user:listAdminUsers() as element(Users) {
-	if (not(user:isDba())) then
-		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
-	else
+	user:listAdminUsers(())
+};
+
+declare function user:listAdminUsers($credentials as xs:string*) as element(Users) {
+	let $_ := user:require-dba($credentials)
+	return
 		<Users version="1.0" scope="admin">
 		{
 			for $name in sm:list-users()
@@ -298,90 +368,97 @@ declare function user:listAdminUsers() as element(Users) {
 };
 
 declare function user:createAccount($username as xs:string, $password as xs:string, $primary-group as xs:string?) as element(User) {
-	if (not(user:isDba())) then
-		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
-	else
-		let $name := normalize-space($username)
-		let $group := if (normalize-space($primary-group) != '') then normalize-space($primary-group) else 'docman'
-		return
-			if ($name = '' or string-length($password) < 1) then
-				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Benutzername oder Passwort fehlt.')
-			else if (sm:user-exists($name)) then
-				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer existiert: ', $name))
-			else
-				let $create :=
-					(
-						if (not(sm:group-exists($group))) then sm:create-group($group, 'Docman users') else (),
-						sm:create-account($name, $password, $group, ())
-					)
-				return
-					<User id="{$name}" enabled="true"/>
+	user:createAccount($username, $password, $primary-group, ())
+};
+
+declare function user:createAccount($username as xs:string, $password as xs:string, $primary-group as xs:string?, $credentials as xs:string*) as element(User) {
+	let $_ := user:require-dba($credentials)
+	let $name := normalize-space($username)
+	let $group := if (normalize-space($primary-group) != '') then normalize-space($primary-group) else 'docman'
+	return
+		if ($name = '' or string-length($password) < 1) then
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Benutzername oder Passwort fehlt.')
+		else if (sm:user-exists($name)) then
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer existiert: ', $name))
+		else
+			let $create :=
+				(
+					if (not(sm:group-exists($group))) then sm:create-group($group, 'Docman users') else (),
+					sm:create-account($name, $password, $group, ())
+				)
+			return
+				<User id="{$name}" enabled="true"/>
 };
 
 declare function user:setAccountEnabled($username as xs:string, $enabled as xs:boolean) as element(User) {
-	if (not(user:isDba())) then
-		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
-	else
-		let $name := normalize-space($username)
-		return
-			if (not(sm:user-exists($name))) then
-				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer fehlt: ', $name))
-			else
-				let $set := sm:set-account-enabled($name, $enabled)
-				return <User id="{$name}" enabled="{$enabled}"/>
+	user:setAccountEnabled($username, $enabled, ())
+};
+
+declare function user:setAccountEnabled($username as xs:string, $enabled as xs:boolean, $credentials as xs:string*) as element(User) {
+	let $_ := user:require-dba($credentials)
+	let $name := normalize-space($username)
+	return
+		if (not(sm:user-exists($name))) then
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer fehlt: ', $name))
+		else
+			let $set := sm:set-account-enabled($name, $enabled)
+			return <User id="{$name}" enabled="{$enabled}"/>
 };
 
 declare function user:resetPassword($username as xs:string, $password as xs:string) as element(User) {
-	if (not(user:isDba())) then
-		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
-	else
-		let $name := normalize-space($username)
-		return
-			if (not(sm:user-exists($name)) or string-length($password) < 1) then
-				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Benutzer oder Passwort ungültig.')
-			else
-				let $set := sm:passwd($name, $password)
-				return <User id="{$name}"/>
+	user:resetPassword($username, $password, ())
+};
+
+declare function user:resetPassword($username as xs:string, $password as xs:string, $credentials as xs:string*) as element(User) {
+	let $_ := user:require-dba($credentials)
+	let $name := normalize-space($username)
+	return
+		if (not(sm:user-exists($name)) or string-length($password) < 1) then
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Benutzer oder Passwort ungültig.')
+		else
+			let $set := sm:passwd($name, $password)
+			return <User id="{$name}"/>
 };
 
 declare function user:deleteAccount($username as xs:string) as element(deleted) {
-	if (not(user:isDba())) then
-		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
-	else
-		let $name := normalize-space($username)
-		let $groups :=
-			if (not(sm:user-exists($name))) then ()
-			else
-				try { sm:get-user-groups($name) }
-				catch * {
-					for $g in sm:list-groups()
-					where sm:get-group-members($g) = $name
-					return $g
-				}
-		let $tenant-groups := $groups[not(. = ('dba', 'docman', 'guest', 'nogroup'))]
-		return
-			if (not(sm:user-exists($name))) then
-				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer fehlt: ', $name))
-			else if (exists($tenant-groups)) then
-				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer noch in Gruppen: ', string-join($tenant-groups, ', ')))
-			else
-				let $remove := sm:remove-account($name)
-				return <deleted id="{$name}"/>
+	user:deleteAccount($username, ())
+};
+
+declare function user:deleteAccount($username as xs:string, $credentials as xs:string*) as element(deleted) {
+	let $_ := user:require-dba($credentials)
+	let $name := normalize-space($username)
+	let $groups :=
+		if (not(sm:user-exists($name))) then ()
+		else
+			try { sm:get-user-groups($name) }
+			catch * {
+				for $g in sm:list-groups()
+				where sm:get-group-members($g) = $name
+				return $g
+			}
+	let $tenant-groups := $groups[not(. = ('dba', 'docman', 'guest', 'nogroup'))]
+	return
+		if (not(sm:user-exists($name))) then
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer fehlt: ', $name))
+		else if (exists($tenant-groups)) then
+			fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Benutzer noch in Gruppen: ', string-join($tenant-groups, ', ')))
+		else
+			let $remove := sm:remove-account($name)
+			return <deleted id="{$name}"/>
 };
 
 declare function user:getUser($dm-home-data, $tenant) as node()? {
-	let $username := user:currentUsername()
-	let $sm-name := normalize-space(string(sm:id()/sm:id/sm:real/sm:username))
-	let $via-basic := sm:is-authenticated() and lower-case($sm-name) = lower-case($username) and lower-case($username) != 'guest'
+	user:profile($dm-home-data, $tenant, ())
+};
+
+declare function user:profile($dm-home-data, $tenant as xs:string?, $credentials as xs:string*) as element(User) {
+	let $username := user:username-from($credentials)
+	let $groups := auth:user-groups($username)
 	let $enabled :=
 		try { sm:is-account-enabled($username) } catch * { true() }
-	let $groups :=
-		if ($via-basic) then
-			sm:id()/sm:id/sm:real/sm:groups/sm:group
-		else
-			auth:user-groups($username)
+	let $tenant-id := normalize-space(string($tenant))
 	return
-	<User version="1.0" id="{$username}" isAuthenticated="{$via-basic or ($username != 'guest')}" isEnabled="{$enabled}" isDba="{user:isDba()}">
+	<User version="1.0" id="{$username}" isAuthenticated="{$username != 'guest'}" isEnabled="{$enabled}" isDba="{user:isDba-user($username)}">
 		<Groups>
 		{
 			for $group in $groups
@@ -389,9 +466,13 @@ declare function user:getUser($dm-home-data, $tenant) as node()? {
 		}
 		</Groups>
 		{
-			let $access := user:accessNode($dm-home-data, $tenant)
-			let $node := user:accessUsers($access)[@id = $username]
-			return user:serializePermissions($node/Permissions)
+			if ($tenant-id = '') then ()
+			else
+				try {
+					let $access := user:accessNode($dm-home-data, $tenant-id)
+					let $node := user:accessUsers($access)[@id = $username]
+					return user:serializePermissions($node/Permissions)
+				} catch * { () }
 		}
 	</User>
 };

@@ -22,8 +22,8 @@ xquery version "3.1";
 
 (:
 This script might be tested at:
-https://docman.bintellix.com/exist-backend/rest/db/apps/docman/modules/functions/banking_attach.xqy
-https://docman.bintellix.com/app/bintellix/2020/banking/222971400/attach.html
+/exist-backend/rest/db/apps/docman/modules/functions/banking_attach.xqy
+/app/bintellix/2020/banking/222971400/attach.html
 
 :)
 declare namespace docman = "http://docman.bintellix.com";

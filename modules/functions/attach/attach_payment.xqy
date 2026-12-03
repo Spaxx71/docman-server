@@ -22,7 +22,7 @@ let $username := request:get-attribute('username')
 let $ref := request:get-parameter('ref','')
 
 
-(: https://docman.bintellix.com/app/TENANT/2019/binders/PRO1f97e590-64fd-479c-97e5-9064fd279c88/attach/payment.xml?ref=PAY2012ba87-8af0-47fb-92ba-878af097fbf7 :)
+(: /app/TENANT/2019/binders/PRO1f97e590-64fd-479c-97e5-9064fd279c88/attach/payment.xml?ref=PAY2012ba87-8af0-47fb-92ba-878af097fbf7 :)
 (: /app/TENANT/2019/banking/222971400/PAY2012ba87-8af0-47fb-92ba-878af097fbf7/details.pdf :)
 let $process := document:getDocument($home-data, $tenant, $year, (), $resource-id)
 let $bank := banking:getAccountingById($home-data, $tenant, (), $year, $ref)

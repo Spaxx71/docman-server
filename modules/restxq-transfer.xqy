@@ -155,7 +155,7 @@ declare function local:store-transfer-uploads($tenant as xs:string, $year as xs:
 			return
 				if ($file/self::file) then
 					let $storename := string($file/@filename)
-					let $intel := di:ensure($main:home-data, $tenant, $year, $storename, '', '')
+					let $intel := try { di:ensure($main:home-data, $tenant, $year, $storename, '', '') } catch * { () }
 					return
 						<file
 							filename="{$storename}"
@@ -304,12 +304,27 @@ declare
     %rest:consumes("text/xml")
     %output:media-type("application/xml")
 function dmtransfer:notes($user as xs:string*, $tenant as xs:string, $year as xs:integer, $document as xs:string, $body as item()*) {
-	let $text :=
-		if ($body instance of element(Notes)) then
-			string($body)
+	let $upload := ($body/self::upload, $body/upload)[1]
+	return
+		if (exists($upload)) then
+			let $payload := normalize-space(string($upload))
+			let $filename :=
+				if (normalize-space(string($upload/@name)) != "") then normalize-space(string($upload/@name))
+				else $document
+			return
+				if (normalize-space($filename) = "" or $payload = "") then
+					<files count="0">
+						<error>Dateiname oder Inhalt fehlt.</error>
+					</files>
+				else
+					local:store-transfer-uploads($tenant, $year, map:entry($filename, xs:base64Binary($payload)))
 		else
-			string(($body/Notes, $body//Notes)[1])
-	return di:notes($main:home-data, $tenant, $year, $document, $text)
+			let $text :=
+				if ($body instance of element(Notes)) then
+					string($body)
+				else
+					string(($body/Notes, $body//Notes)[1])
+			return di:notes($main:home-data, $tenant, $year, $document, $text)
 };
 
 declare

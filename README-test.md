@@ -43,6 +43,6 @@ Dieselbe Funktion hängt an `POST /exist/restxq/docman/xml/tenants/test/years/20
 
 `./build-xar.sh` prüft `data/`, baut die UI und schreibt `dist/docman-0.6.xar`. Die UI-Quellen liegen daneben in `../docman-ui` oder in `DOCMAN_UI`.
 
-Ohne `deployment.xml` bleiben die Proxy-Pfade `/app` und `/api/xml`. Nur das XAR enthält `deployment.xml` mit `/exist/apps/docman` und `/exist/restxq/docman`. Die React-Quellen behalten als Default `https:/docman.bintellix.com/api`. Das Paket setzt beim UI-Build `REACT_APP_API_ROOT=/exist/restxq/docman`.
+Ohne `deployment.xml` bleiben die Proxy-Pfade `/app` und `/api/xml`. Nur das XAR enthält `deployment.xml` mit `/exist/apps/docman` und `/exist/restxq/docman`. Die React-Quellen behalten als Default `/api`. Das Paket setzt beim UI-Build `REACT_APP_API_ROOT=/exist/restxq/docman`.
 
 Veröffentlichung von Image und XAR: Workflow `release` in GitHub Actions von Hand starten. Der Workflow prüft vorher UI, Mandant `mycompany` und die Gruppen `docman` und `test` samt User `bix-accounting`.

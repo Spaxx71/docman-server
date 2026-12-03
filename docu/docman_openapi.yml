@@ -5,7 +5,7 @@ info:
 servers:
   - url: https://docman.io/api
     description: Standard URL
-  - url: https://docman.bintellix.com/api
+  - url: /api
     description: bintellix URL
 components:
   securitySchemes:
@@ -175,6 +175,21 @@ paths:
             application/xml:
               schema:
                 $ref: '#/components/schemas/TenantsResponse'
+    post:
+      summary: Create a tenant (DBA only)
+      tags:
+       - Tenant
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Tenant created
+        '403':
+          description: DBA required
   /tenants/{tenant}:
     get:
       summary: Get information about a specific tenant
@@ -200,6 +215,22 @@ paths:
                     type: string
                   contact:
                     type: string
+    delete:
+      summary: Delete a tenant (DBA only)
+      tags:
+       - Tenant
+      parameters:
+        - name: tenant
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Tenant deleted
+        '403':
+          description: DBA required
+
 
   /tenants/{tenant}/years:
     get:

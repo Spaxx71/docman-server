@@ -1,6 +1,6 @@
 # Belege, Zahlungen und Vorgänge
 
-Docman führt Belege und Kontobewegungen in einem Jahr zusammen. Drei Wege liefern das Material. Personenkonten und Document Intelligence machen daraus lesbare Vorgänge. Die Seite `/{sprache}/{mandant}/{jahr}/matchings` (Beispiel [bintellix 2020](https://docman.bintellix.com/de/bintellix/2020/matchings)) zeigt die Vorschläge, welche Zahlung zu welchem Vorgang gehört. Geschrieben wird eine Verknüpfung nur, wenn sie eindeutig ist, oder auf Klick.
+Docman führt Belege und Kontobewegungen in einem Jahr zusammen. Drei Wege liefern das Material. Personenkonten und Document Intelligence machen daraus lesbare Vorgänge. Die Seite `/{sprache}/{mandant}/{jahr}/matchings` (Beispiel [bintellix 2020](/de/bintellix/2020/matchings)) zeigt die Vorschläge, welche Zahlung zu welchem Vorgang gehört. Geschrieben wird eine Verknüpfung nur, wenn sie eindeutig ist, oder auf Klick.
 
 Die Feldregeln der einzelnen Zuordnung stehen in [bank-zuordnung.md](bank-zuordnung.md). Dieser Text beschreibt den Lauf vom Eingang bis zur Planung.
 

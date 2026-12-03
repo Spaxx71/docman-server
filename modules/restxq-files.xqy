@@ -163,7 +163,7 @@ function dmfiles:uploadXML(
 					return
 						if ($stored/self::file) then
 							let $storename := string($stored/@filename)
-							let $intel := di:ensure-at($collection, $storename, '', '', $year)
+							let $intel := try { di:ensure-at($collection, $storename, '', '', $year) } catch * { () }
 							return
 								<file
 									filename="{$storename}"

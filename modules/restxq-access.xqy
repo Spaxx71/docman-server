@@ -45,8 +45,8 @@ declare function local:login-result($authorization as xs:string*) as item()+ {
 		auth:unauthorized-response($dmaccess:realm)
 };
 
-declare function local:logout-result($authorization as xs:string*) as item()+ {
-	let $header := auth:effective-authorization($authorization)
+declare function local:logout-result($authorization as xs:string*, $extra as xs:string*) as item()+ {
+	let $header := auth:effective-authorization($authorization, $extra)
 	let $bearer := auth:bearer-token($header)
 	return
 		if (empty($bearer) or not(auth:revoke-token($bearer))) then
@@ -105,10 +105,12 @@ declare
 	%rest:GET
 	%rest:path("/docman/xml/access/auth")
 	%rest:header-param("Authorization", "{$authorization}")
+	%rest:header-param("X-Docman-Token", "{$docman-token}")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
 	%output:media-type("text/xml")
 	%output:method("xml")
-function dmaccess:authGetXML($authorization as xs:string*) {
-	let $header := auth:effective-authorization($authorization)
+function dmaccess:authGetXML($authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	let $header := auth:effective-authorization($authorization, ($docman-token, $docman-bearer))
 	return
 		if (auth:sm-authenticated() or auth:is-authorized($header)) then
 			auth:no-content-response()
@@ -123,18 +125,22 @@ declare
 	%rest:POST
 	%rest:path("/docman/xml/access/logout")
 	%rest:header-param("Authorization", "{$authorization}")
+	%rest:header-param("X-Docman-Token", "{$docman-token}")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
 	%output:media-type("text/xml")
 	%output:method("xml")
-function dmaccess:logoutXML($authorization as xs:string*) {
-	local:logout-result($authorization)
+function dmaccess:logoutXML($authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	local:logout-result($authorization, ($docman-token, $docman-bearer))
 };
 
 declare
 	%rest:POST
 	%rest:path("/docman/json/access/logout")
 	%rest:header-param("Authorization", "{$authorization}")
+	%rest:header-param("X-Docman-Token", "{$docman-token}")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
 	%output:media-type("application/json")
 	%output:method("json")
-function dmaccess:logoutJSON($authorization as xs:string*) {
-	local:logout-result($authorization)
+function dmaccess:logoutJSON($authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	local:logout-result($authorization, ($docman-token, $docman-bearer))
 };

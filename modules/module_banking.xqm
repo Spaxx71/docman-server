@@ -31,6 +31,7 @@ import module namespace hbci4java="http://exist-db.org/library/hbci4java" at "ja
 import module namespace xfo="http://bintellix.com/docman/xslfo" at "/db/apps/docman/modules/module_xfo.xqm";
 import module namespace document="http://bintellix.com/docman/document" at "/db/apps/docman/modules/module_document.xqm";
 import module namespace account="http://bintellix.com/docman/account" at "/db/apps/docman/modules/module_account.xqm";
+import module namespace main="http://bintellix.com/docman/main" at "/db/apps/docman/modules/module_main.xqm";
 
 declare namespace docman = "http://docman.bintellix.com";
 
@@ -306,8 +307,9 @@ declare function banking:fints-probe(
 		else ''
 	let $hostname := banking:normalize-fints-host(banking:as-string($online/Hostname))
 	(: Probe immer mit Mandanten-korrekten Message-URLs — gespeicherte URLs koennen falsch sein. :)
-	let $msg-in := 'https://docman.bintellix.com/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/send'
-	let $msg-out := 'https://docman.bintellix.com/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/receive'
+	let $origin := main:request-origin()
+	let $msg-in := $origin || '/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/send'
+	let $msg-out := $origin || '/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/receive'
 	let $auth-header := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
 	let $hbci-version := banking:hbci-module-version()
 	let $probe18 := function-lookup(xs:QName("hbci4java:probe"), 18)

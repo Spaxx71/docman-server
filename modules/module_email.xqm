@@ -353,9 +353,14 @@ declare function email:read-emails($tenant as xs:string, $folder as xs:string) a
 
 	let $MessageList := mail:get-message-list-as-xml($lMessageListHandle, false())
 	let $box := local:mailbox($tenant)
+	let $numbers :=
+		for $message in $MessageList//*:message
+		let $number := normalize-space(string($message/@number))
+		where $number castable as xs:integer
+		return xs:integer($number)
 	let $counts :=
 		if (exists($box)) then
-			local:attachment-counts($box, $folder-name)
+			local:attachment-counts($box, $folder-name, $numbers)
 		else
 			()
 
@@ -372,23 +377,138 @@ declare function email:read-emails($tenant as xs:string, $folder as xs:string) a
 		</result>	
 };
 
-(: BODYSTRUCTURE: Anzahl der Teile mit Disposition ATTACHMENT. :)
-declare function local:bodystructure-attachment-count($structure as xs:string) as xs:integer {
-	count(tokenize(upper-case($structure), '"ATTACHMENT"')[position() gt 1])
+(: BODYSTRUCTURE-Zeilen, die curl auf mehrere Zeilen verteilt, wieder zusammensetzen. :)
+declare function local:fetch-records($lines as xs:string*) as xs:string* {
+	let $acc := fold-left($lines, <acc><current/></acc>, function($acc, $line) {
+		if (matches($line, '^\* \d+ FETCH ')) then
+			<acc>
+				<current>{$line}</current>
+				{
+					if (normalize-space(string($acc/current)) != '') then
+						<item>{string($acc/current)}</item>
+					else (),
+					$acc/item
+				}
+			</acc>
+		else if (normalize-space(string($acc/current)) != '') then
+			<acc>
+				<current>{concat(string($acc/current), ' ', $line)}</current>
+				{$acc/item}
+			</acc>
+		else
+			$acc
+	})
+	return (
+		$acc/item/string(),
+		if (normalize-space(string($acc/current)) != '') then string($acc/current) else ()
+	)
 };
 
-declare function local:attachment-counts($box as element(mailbox), $folder as xs:string) as element(count)* {
+declare function local:structure-tokens($text as xs:string) as xs:string* {
+	for $match in analyze-string($text, '"([^"\\]|\\.)*"|NIL|\d+|[()]')//fn:match
+	return string($match)
+};
+
+declare function local:closing-paren($tokens as xs:string*, $index as xs:integer, $depth as xs:integer) as xs:integer {
+	if ($index gt count($tokens)) then
+		count($tokens)
+	else if ($tokens[$index] = '(') then
+		local:closing-paren($tokens, $index + 1, $depth + 1)
+	else if ($tokens[$index] = ')' and $depth le 1) then
+		$index
+	else if ($tokens[$index] = ')') then
+		local:closing-paren($tokens, $index + 1, $depth - 1)
+	else
+		local:closing-paren($tokens, $index + 1, $depth)
+};
+
+declare function local:add-tally($left as element(tally), $right as element(tally)) as element(tally) {
+	<tally count="{xs:integer($left/@count) + xs:integer($right/@count)}" error="{if ($left/@error = 'true' or $right/@error = 'true') then 'true' else 'false'}"/>
+};
+
+(: Ein Blatt zählt einmal: Disposition ATTACHMENT, application/octet-stream, oder Dateiname außer text/plain und text/html. PDF ohne Disposition ist ein Fehler der ganzen Nachricht. :)
+declare function local:leaf-tally($tokens as xs:string*, $open as xs:integer, $close as xs:integer) as element(tally) {
+	let $slice := subsequence($tokens, $open, $close - $open + 1)
+	let $quoted :=
+		for $token in $slice
+		where starts-with($token, '"')
+		return upper-case($token)
+	let $type := replace(string($quoted[1]), '^"|"$', '')
+	let $subtype := replace(string($quoted[2]), '^"|"$', '')
+	let $attachment := some $at in 1 to (count($slice) - 1) satisfies $slice[$at] = '(' and upper-case($slice[$at + 1]) = '"ATTACHMENT"'
+	let $inline := some $at in 1 to (count($slice) - 1) satisfies $slice[$at] = '(' and upper-case($slice[$at + 1]) = '"INLINE"'
+	let $filename := some $token in $slice satisfies upper-case($token) = ('"FILENAME"', '"NAME"')
+	let $pdf := $type = 'APPLICATION' and $subtype = 'PDF'
+	let $text-body := $type = 'TEXT' and $subtype = ('PLAIN', 'HTML')
+	let $octet := $type = 'APPLICATION' and $subtype = 'OCTET-STREAM'
+	let $error := $pdf and not($attachment or $inline)
+	let $count :=
+		if ($error) then 0
+		else if ($attachment or $octet or ($filename and not($text-body))) then 1
+		else 0
+	return <tally count="{$count}" error="{if ($error) then 'true' else 'false'}"/>
+};
+
+declare function local:walk-siblings($tokens as xs:string*, $index as xs:integer, $end as xs:integer) as element(tally) {
+	if ($index gt $end or $index lt 1 or $tokens[$index] != '(') then
+		<tally count="0" error="false"/>
+	else if ($tokens[$index + 1] = '(') then
+		let $close := local:closing-paren($tokens, $index, 0)
+		let $inner := local:walk-siblings($tokens, $index + 1, $close - 1)
+		let $rest := local:walk-siblings($tokens, $close + 1, $end)
+		return local:add-tally($inner, $rest)
+	else
+		let $close := local:closing-paren($tokens, $index, 0)
+		let $one := local:leaf-tally($tokens, $index, $close)
+		let $rest := local:walk-siblings($tokens, $close + 1, $end)
+		return local:add-tally($one, $rest)
+};
+
+declare function local:structure-tally($record as xs:string) as element(tally) {
+	let $body := replace($record, '^.*BODYSTRUCTURE\s*', '')
+	let $tokens := local:structure-tokens($body)
+	return
+		if (empty($tokens) or $tokens[1] != '(') then
+			<tally count="0" error="false" seen="false"/>
+		else
+			let $close := local:closing-paren($tokens, 1, 0)
+			let $tally :=
+				if ($tokens[2] = '(') then
+					local:walk-siblings($tokens, 2, $close - 1)
+				else
+					local:leaf-tally($tokens, 1, $close)
+			return <tally count="{$tally/@count}" error="{$tally/@error}" seen="true"/>
+};
+
+declare function local:counts-for-chunk($box as element(mailbox), $folder as xs:string, $ids as xs:integer+) as element(count)* {
+	let $set := string-join(for $id in $ids return string($id), ',')
 	let $quote := local:imap-quote($folder)
-	let $fetched := local:imap($box, (concat('SELECT ', $quote), 'FETCH 1:* (BODYSTRUCTURE)'))
+	let $fetched := local:imap($box, (concat('SELECT ', $quote), concat('FETCH ', $set, ' (BODYSTRUCTURE)')))
 	return
 		if ($fetched/@ok = 'false') then
 			()
 		else
-			for $line in $fetched/line
-			let $text := string($line)
-			where matches($text, '^\* \d+ FETCH \(BODYSTRUCTURE')
+			for $record in local:fetch-records(for $line in $fetched/line return string($line))
+			let $number := replace($record, '^\* (\d+)\s+FETCH\b.*$', '$1')
+			where matches($number, '^\d+$')
+			let $tally := local:structure-tally($record)
 			return
-				<count number="{replace($text, '^\* (\d+) FETCH \(BODYSTRUCTURE.*$', '$1')}" value="{local:bodystructure-attachment-count($text)}"/>
+				if ($tally/@seen = 'false') then
+					<count number="{$number}" value="?"/>
+				else if ($tally/@error = 'true') then
+					<count number="{$number}" value="error"/>
+				else
+					<count number="{$number}" value="{string($tally/@count)}"/>
+};
+
+(: Nur die Nummern der Liste, in Blöcken. Fehlender Treffer bleibt dem Aufrufer als „?“ überlassen. :)
+declare function local:attachment-counts($box as element(mailbox), $folder as xs:string, $ids as xs:integer*) as element(count)* {
+	if (empty($ids)) then
+		()
+	else
+		let $chunk := subsequence($ids, 1, 40)
+		let $rest := subsequence($ids, 41)
+		return (local:counts-for-chunk($box, $folder, $chunk), local:attachment-counts($box, $folder, $rest))
 };
 
 declare function local:with-attachment-counts($node as node()?, $counts as element(count)*) as node()? {
@@ -402,7 +522,7 @@ declare function local:with-attachment-counts($node as node()?, $counts as eleme
 	else if ($node instance of element() and local-name($node) = 'message') then
 		let $number := string($node/@number)
 		let $hit := $counts[@number = $number][1]
-		let $value := if (exists($hit)) then string($hit/@value) else "0"
+		let $value := if (exists($hit)) then string($hit/@value) else "?"
 		return
 			element { node-name($node) } {
 				$node/@*[local-name() != "attachments"],

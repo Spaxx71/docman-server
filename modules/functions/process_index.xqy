@@ -22,7 +22,7 @@ xquery version '3.1';
 
 (:
 
-https://docman.bintellix.com/exist-backend/rest/db/apps/docman/modules/functions/enter/enter_index.xqy
+/exist-backend/rest/db/apps/docman/modules/functions/enter/enter_index.xqy
 
 :)
 

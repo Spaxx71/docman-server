@@ -239,7 +239,7 @@ declare function local:processSite($tenant as xs:string, $year as xs:string?, $f
 :)
 
 (: 
-	https://docman.bintellix.com/app/ 
+	/app/ 
 :)
 
 let $username := sm:id()/sm:id/sm:real/sm:username
@@ -378,7 +378,7 @@ else if (equals($exist:path,'') or equals($exist:path,'/')) then
 	</dispatch>
 
 (:
-	https://docman.bintellix.com/app/index.html
+	/app/index.html
 :)
 else if (equals($exist:path,'/index.html')) then
 	let $filename := "index.html"
@@ -652,7 +652,7 @@ else if (matches($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(20[0-9][0-9])/(binde
 
 
 
-(: https://docman.bintellix.com/app/$tenant/$year/binder/$binder/$filename/delete.html :)
+(: /app/$tenant/$year/binder/$binder/$filename/delete.html :)
 else if (matches($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(20[0-9][0-9])/(binder)s/([0-9a-zA-Z]+)/(.*)/(delete|delete_response|transfer)\.(html|xml)')) then
 	let $params := subsequence(analyze-string($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(20[0-9][0-9])/(binder)s/([0-9a-zA-Z]+)/(.*)/(delete|delete_response|transfer)\.(html|xml)')//fn:group, 1)
 	let $tenant := $params[1]
@@ -669,7 +669,7 @@ else if (matches($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(20[0-9][0-9])/(binde
 		local:processStandardSite($tenant, $year, $format, $resource-type, $resource-id, $function, $param, '/$tenant/$year/binders/$binder/$resource-id/')
 
 
-(: https://docman.bintellix.com/app/$tenant/binder/$year/$binder/$filename (mostly pdf) :)
+(: /app/$tenant/binder/$year/$binder/$filename (mostly pdf) :)
 else if (matches($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(20[0-9][0-9])/(binder)s/([0-9a-zA-Z]+)/(.*)')) then
 	let $params := subsequence(analyze-string($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/(20[0-9][0-9])/(binder)s/([0-9a-zA-Z]+)/(.*)')//fn:group, 1)
 	let $tenant := $params[1]
@@ -979,7 +979,7 @@ else if (matches($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/settings/users/(index
 
 
 (: 
-	https://docman.bintellix.com/app/settings/bintellix/users/abc/index.html
+	/app/settings/bintellix/users/abc/index.html
 :)
 else if (matches($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/settings/users/([A-Za-z0-9_\-]+)/(index|change-password|change-password_response)\.(html|xml)')) then
 	let $params := subsequence(analyze-string($exist:path, '^/([a-zA-Z][a-zA-Z0-9_\-]+)/settings/users/([A-Za-z0-9_\-]+)/(index||change-password|change-password_response)\.(html|xml)')//fn:group, 1)
@@ -1021,11 +1021,11 @@ else if (matches($exist:path, "^/logout\.html$")) then
   else
     alert ("Your browser doesn't support XMLHTTPREQUEST");
 
-  xhr_object.open ('GET', 'https://docman.bintellix.com/app/logout.html', false, 'username', 'password');
+  xhr_object.open ('GET', '/app/logout.html', false, 'username', 'password');
   xhr_object.send ("");
   xhr_object = null;
 
-  document.location = 'https://docman.bintellix.com/app/index.html'; 
+  document.location = '/app/index.html'; 
 
 </script>
 			</body>

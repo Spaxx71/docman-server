@@ -72,7 +72,12 @@ declare
 	%output:media-type("text/xml")
 	%output:method("xml")
 function dmemail:getEmailXML($user as xs:string*, $tenant as xs:string, $message-id as xs:integer, $folder as xs:string*) {
-	try { email:read-message($tenant, $message-id, ($folder, 'INBOX')[1]) } catch * { <error>{$err:description}</error> }
+	try { email:read-message($tenant, $message-id, ($folder, 'INBOX')[1]) } catch * {
+		if (contains(lower-case(string-join(($err:description, $err:value), ' ')), 'nullpointer')) then
+			<error>Anhang ohne Content-Disposition.</error>
+		else
+			<error>{$err:description}</error>
+	}
 };
 
 declare

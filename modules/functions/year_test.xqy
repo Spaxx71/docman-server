@@ -3,7 +3,7 @@ xquery version "3.1";
 (:
 This script might be tested at:
 
-https://docman.bintellix.com/exist-backend/rest/db/apps/docman/modules/tools/validate-schema.xqy
+/exist-backend/rest/db/apps/docman/modules/tools/validate-schema.xqy
 
 /rest/db/apps/docman/modules/tools/validate-schema.xqy
 :)

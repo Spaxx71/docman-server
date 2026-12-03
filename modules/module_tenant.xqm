@@ -27,6 +27,7 @@ module namespace tenant = "http://bintellix.com/docman/tenant";
 declare namespace docman = "http://docman.bintellix.com";
 
 import module namespace user = "http://bintellix.com/docman/user" at "/db/apps/docman/modules/module_user.xqm";
+import module namespace auth = "http://bintellix.com/docman/auth" at "/db/apps/docman/modules/module_auth.xqm";
 import module namespace files = "http://bintellix.com/docman/files" at "/db/apps/docman/modules/module_files.xqm";
 
 declare function tenant:existsTenant($dm-home-data as xs:string, $tenant-id as xs:string) as xs:boolean {
@@ -41,14 +42,29 @@ declare function tenant:existsTenant($dm-home-data as xs:string, $tenant-id as x
 
 
 declare function tenant:listTenants($dm-home-data as xs:string) as node()? {
+	tenant:listTenants($dm-home-data, ())
+};
+
+(: Sichtbar für DBA, Gruppenmitglieder und weiterhin für weltweit lesbare Mandanten. :)
+declare function tenant:listTenants($dm-home-data as xs:string, $credentials as xs:string*) as node()? {
+	let $username := user:username-from($credentials)
+	let $dba := user:isDba-user($username)
+	let $groups := auth:user-groups($username)
+	return
 	<Tenants version="1.0">
 	{
 		for $collection in xmldb:get-child-collections(xs:anyURI($dm-home-data))
-		return
-			if (sm:has-access(xs:anyURI($dm-home-data||'/'||$collection),'r--')) then
-				tenant:getTenant($dm-home-data, $collection)
-			else
-				()
+		let $uri := xs:anyURI($dm-home-data || '/' || $collection)
+		let $mode :=
+			try { string(sm:get-permissions($uri)/@mode) }
+			catch * { '' }
+		where doc-available($dm-home-data || '/' || $collection || '/tenant.dm.xml')
+			and (
+				$dba
+				or $groups = $collection
+				or substring($mode, 7, 1) = 'r'
+			)
+		return tenant:getTenant($dm-home-data, $collection)
 	}
 	</Tenants>
 };
@@ -104,7 +120,10 @@ declare function tenant:getTenant($dm-home-data as xs:string, $tenant-id as xs:s
 		}
 		<CompanyPaperFiles>
 		{
-			for $folder in files:list-folders($dm-home-data, $tenant-id)
+			let $folders :=
+				try { files:list-folders($dm-home-data, $tenant-id) }
+				catch * { () }
+			for $folder in $folders
 			return
 				<CompanyPaperFile>{$folder}</CompanyPaperFile>
 		}
@@ -122,6 +141,74 @@ declare function tenant:getTenant($dm-home-data as xs:string, $tenant-id as xs:s
 					</Access>
 		}
 	</Tenant>
+};
+
+(: Neuen Mandanten anlegen (nur DBA): Collection, tenant.dm.xml, Gruppe, Basisordner. :)
+declare function tenant:createTenant($dm-home-data as xs:string, $body as node(), $credentials as xs:string*) as element(Tenant) {
+	if (not(user:isDba-user(user:username-from($credentials)))) then
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
+	else
+		let $incoming := if ($body/self::Tenant) then $body else $body/Tenant
+		let $tenant-id := normalize-space(string($incoming/@id))
+		let $name := normalize-space(string($incoming/Name))
+		let $priority :=
+			if (exists($incoming/@priority) and normalize-space(string($incoming/@priority)) != '') then
+				normalize-space(string($incoming/@priority))
+			else
+				'0'
+		return
+			if (empty($incoming)) then
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Tenant-XML fehlt.')
+			else if ($tenant-id = '' or not(matches($tenant-id, '^[A-Za-z0-9_-]+$'))) then
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Ungültige Tenant-ID.')
+			else if ($name = '') then
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Anzeigename fehlt.')
+			else if (tenant:existsTenant($dm-home-data, $tenant-id)) then
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Tenant existiert: ', $tenant-id))
+			else
+				let $col := $dm-home-data || '/' || $tenant-id
+				let $group :=
+					if (sm:group-exists($tenant-id)) then ()
+					else sm:create-group($tenant-id, concat('Docman tenant ', $tenant-id))
+				let $created :=
+					if (xmldb:collection-available($col)) then ()
+					else xmldb:create-collection($dm-home-data, $tenant-id)
+				let $access :=
+					<Access>
+						<Group id="{$tenant-id}">
+							<Users>
+								<User id="admin"/>
+							</Users>
+						</Group>
+					</Access>
+				let $doc :=
+					<Tenant id="{$tenant-id}" priority="{$priority}">
+						<Name>{$name}</Name>
+						{$access}
+					</Tenant>
+				let $store := xmldb:store($col, 'tenant.dm.xml', $doc)
+				let $folders :=
+					for $folder in ('trash', 'business-paper')
+					return
+						if (xmldb:collection-available($col || '/' || $folder)) then ()
+						else xmldb:create-collection($col, $folder)
+				let $rights := tenant:applyPermissions($dm-home-data, $tenant-id)
+				return tenant:getTenant($dm-home-data, $tenant-id)
+};
+
+(: Mandanten-Collection löschen (nur DBA). :)
+declare function tenant:deleteTenant($dm-home-data as xs:string, $tenant-id as xs:string) as element(deleted) {
+	if (not(user:isDba())) then
+		fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), 'Nur Docman-Admin (dba).')
+	else
+		let $id := normalize-space($tenant-id)
+		return
+			if ($id = '' or not(tenant:existsTenant($dm-home-data, $id))) then
+				fn:error(QName('http://www.w3.org/2005/xqt-errors', 'FOER0000'), concat('Tenant fehlt: ', $id))
+			else
+				let $col := $dm-home-data || '/' || $id
+				let $removed := xmldb:remove($col)
+				return <deleted id="{$id}"/>
 };
 
 (: Schreibt Tenant-Stammdaten inkl. E-Mail-Zugang; Access bleibt aus der bestehenden Datei erhalten. :)

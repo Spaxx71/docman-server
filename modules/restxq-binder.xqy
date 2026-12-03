@@ -265,7 +265,7 @@ declare
 	%output:method("xml")
 function dmbinder:renameArchiveFileXML($user as xs:string*, $tenant as xs:string, $year as xs:integer, $binder as xs:string, $file as xs:string, $name as xs:string*) {
 	try {
-		return binder:renameArchiveFile($main:home-data, $tenant, string($year), $binder, $file, string(($name[1], '')[1]))
+		binder:renameArchiveFile($main:home-data, $tenant, string($year), $binder, $file, string(($name[1], '')[1]))
 	}
 	catch * {
 		(
@@ -289,7 +289,7 @@ declare
 	%output:method("xml")
 function dmbinder:trashArchiveFileXML($user as xs:string*, $tenant as xs:string, $year as xs:integer, $binder as xs:string, $file as xs:string) {
 	try {
-		return binder:trashArchiveFile($main:home-data, $tenant, string($year), $binder, $file)
+		binder:trashArchiveFile($main:home-data, $tenant, string($year), $binder, $file)
 	}
 	catch * {
 		(

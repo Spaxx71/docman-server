@@ -180,8 +180,8 @@ declare function local:set-rights($RootCollection as xs:string) as element(SetRi
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^(module_document-intelligence\.xqm|document_intelligence_process\.xqy|document_intelligence_check\.xqy)$')) then
 								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
 								return ()
-							else if (matches($WebUri, '^/modules') and matches($FileName, '^module_auth\.xqm$')) then
-								(: Setuid: Bearer-Requests laufen als guest, Token-Store braucht erhöhte Rechte. :)
+							else if (matches($WebUri, '^/modules') and matches($FileName, '^(module_auth|module_tenant|module_user)\.xqm$')) then
+								(: Setuid: Bearer läuft als guest. Token-Store, Mandanten und Benutzer-Admin brauchen den Owner. :)
 								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^restxq-[a-z\-]+\.xqy$')) then

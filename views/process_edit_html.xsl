@@ -1,6 +1,6 @@
 <xsl:stylesheet xmlns="http://www.w3.org/1999/xhtml" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:ev="http://www.w3.org/2001/xml-events" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xf="http://www.w3.org/2002/xforms" version="3.1">
  
-	<!-- todo attachment https://docman.bintellix.com/app/test/2020/binders/01/PRO49476a8f-b159-42ab-876a-8fb15962abe9/edit/invoice-in.html?task=TransferVoucher&ref=/test/2020/transfer/2020-01-10_Rechnung_(Allnet)_(A123)_(B123)_(C123).pdf -->
+	<!-- todo attachment /app/test/2020/binders/01/PRO49476a8f-b159-42ab-876a-8fb15962abe9/edit/invoice-in.html?task=TransferVoucher&ref=/test/2020/transfer/2020-01-10_Rechnung_(Allnet)_(A123)_(B123)_(C123).pdf -->
 	<xsl:import href="templates/template_tasks.xsl"/>
 	<xsl:import href="templates/template_file.xsl"/>
 

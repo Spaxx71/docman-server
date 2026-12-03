@@ -54,22 +54,78 @@ declare
     %rest:GET
     %rest:path("/docman/xml/tenants")
     %rest:query-param("user", "{$user}", "Guest")
+    %rest:header-param("Authorization", "{$authorization}")
+    %rest:header-param("X-Docman-Token", "{$docman-token}")
+    %rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
     %output:media-type("text/xml")
     %output:method("xml")
 
-function dmtenant:listTenantsXML($user as xs:string*) {
-	tenant:listTenants($main:home-data)
+function dmtenant:listTenantsXML($user as xs:string*, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	tenant:listTenants($main:home-data, ($authorization, $docman-token, $docman-bearer))
 };
 
 declare
     %rest:GET
     %rest:path("/docman/json/tenants")
     %rest:query-param("user", "{$user}", "Guest")
+    %rest:header-param("Authorization", "{$authorization}")
+    %rest:header-param("X-Docman-Token", "{$docman-token}")
+    %rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
     %output:media-type("application/json")
     %output:method("json")
 
-function dmtenant:listTenantsJSON($user as xs:string*) {
-	tenant:listTenants($main:home-data)
+function dmtenant:listTenantsJSON($user as xs:string*, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	tenant:listTenants($main:home-data, ($authorization, $docman-token, $docman-bearer))
+};
+
+(:
+POST /api/xml/tenants
+Body: <Tenant id="kurzname" priority="0"><Name>Anzeigename</Name></Tenant>
+:)
+declare
+	%rest:POST("{$body}")
+	%rest:path("/docman/xml/tenants")
+	%rest:query-param("user", "{$user}", "Guest")
+	%rest:header-param("Authorization", "{$authorization}")
+	%rest:header-param("X-Docman-Token", "{$docman-token}")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
+	%rest:consumes("application/xml")
+	%rest:consumes("text/xml")
+	%output:media-type("text/xml")
+	%output:method("xml")
+function dmtenant:createTenantXML($user as xs:string*, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*, $body) {
+	let $credentials := ($authorization, $docman-token, $docman-bearer)
+	return
+	try {
+		if (not(user:isDba-user(user:username-from($credentials)))) then
+			local:error-response('Forbidden', 'Nur Docman-Admin (dba).')
+		else
+			(
+				<rest:response>
+					<http:response status="201" message="Created"/>
+				</rest:response>
+				,
+				tenant:createTenant($main:home-data, $body, $credentials)
+			)
+	}
+	catch * {
+		local:error-response(local-name-from-QName($err:code), string($err:description))
+	}
+};
+
+declare
+	%rest:POST("{$body}")
+	%rest:path("/docman/json/tenants")
+	%rest:query-param("user", "{$user}", "Guest")
+	%rest:header-param("Authorization", "{$authorization}")
+	%rest:header-param("X-Docman-Token", "{$docman-token}")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
+	%rest:consumes("application/xml")
+	%rest:consumes("text/xml")
+	%output:media-type("application/json")
+	%output:method("json")
+function dmtenant:createTenantJSON($user as xs:string*, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*, $body) {
+	dmtenant:createTenantXML($user, $authorization, $docman-token, $docman-bearer, $body)
 };
 
 
@@ -165,8 +221,16 @@ declare
     %rest:query-param("user", "{$user}", "Guest")
     %output:media-type("text/xml")
     %output:method("xml")
-function dmtenant:deleteTenantXML($user as xs:string*, $display, $tenant-id as xs:string) {
-	dmtenant:deleteTenant($user, $display, $tenant-id)
+function dmtenant:deleteTenantXML($user as xs:string*, $tenant-id as xs:string) {
+	try {
+		if (not(user:isDba())) then
+			local:error-response('Forbidden', 'Nur Docman-Admin (dba).')
+		else
+			tenant:deleteTenant($main:home-data, $tenant-id)
+	}
+	catch * {
+		local:error-response(local-name-from-QName($err:code), string($err:description))
+	}
 };
 
 declare
@@ -175,10 +239,8 @@ declare
     %rest:query-param("user", "{$user}", "Guest") 
     %output:media-type("application/json")
     %output:method("json")
-
-function dmtenant:deleteTenant($user as xs:string*, $display, $tenant-id as xs:string) {
-	()
-	(: delete node fn:collection("/db/widgets")//widget[@id = $id] :)
+function dmtenant:deleteTenantJSON($user as xs:string*, $tenant-id as xs:string) {
+	dmtenant:deleteTenantXML($user, $tenant-id)
 };
 
 (:
@@ -188,14 +250,19 @@ declare
 	%rest:POST
 	%rest:path("/docman/xml/tenants/{$tenant-id}/permissions")
 	%rest:query-param("user", "{$user}", "Guest")
+	%rest:header-param("Authorization", "{$authorization}")
+	%rest:header-param("X-Docman-Token", "{$docman-token}")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
 	%output:media-type("text/xml")
 	%output:method("xml")
-function dmtenant:permissionsXML($user as xs:string*, $tenant-id as xs:string) {
+function dmtenant:permissionsXML($user as xs:string*, $tenant-id as xs:string, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
 	try {
-		if (not(user:hasPermission($main:home-data, $tenant-id, 'user-access', (), 'CHANGE'))) then
-			local:error-response('Forbidden', 'Keine Berechtigung: user-access/CHANGE')
-		else
-			tenant:applyPermissions($main:home-data, $tenant-id)
+		let $credentials := ($authorization, $docman-token, $docman-bearer)
+		return
+			if (not(user:hasPermission($main:home-data, $tenant-id, 'user-access', (), 'CHANGE', $credentials))) then
+				local:error-response('Forbidden', 'Keine Berechtigung: user-access/CHANGE')
+			else
+				tenant:applyPermissions($main:home-data, $tenant-id)
 	}
 	catch * {
 		local:error-response(local-name-from-QName($err:code), string($err:description))
@@ -206,10 +273,13 @@ declare
 	%rest:POST
 	%rest:path("/docman/json/tenants/{$tenant-id}/permissions")
 	%rest:query-param("user", "{$user}", "Guest")
+	%rest:header-param("Authorization", "{$authorization}")
+	%rest:header-param("X-Docman-Token", "{$docman-token}")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}")
 	%output:media-type("application/json")
 	%output:method("json")
-function dmtenant:permissionsJSON($user as xs:string*, $tenant-id as xs:string) {
-	dmtenant:permissionsXML($user, $tenant-id)
+function dmtenant:permissionsJSON($user as xs:string*, $tenant-id as xs:string, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	dmtenant:permissionsXML($user, $tenant-id, $authorization, $docman-token, $docman-bearer)
 };
 
 (:

@@ -23,6 +23,7 @@ webDAV interface: https://docman.yourdomain.xyz:443/exist-backend/webdav/db/apps
 Proxy auth: NGINX `auth_request` → eXist `/api/xml/access/auth`. Kein Cookie.
 Die SPA (`/de/`, `/en/`, `/static/…`) ist davon ausgenommen und lädt ohne Token; die UI prüft das Token und leitet auf `/$lang/login`.
 Ohne Token erlaubt: `/de/…`, `/en/…`, `/static/…`, `/api/*/access/login`. API ohne Token → 401 (kein Browser-HTTP-Plain).
+`/exist-backend/` (REST/RestXQ/WebDAV) und `/exist/apps/monex/` haben `auth_request off` und Jetty-HTTP-Basic (`WWW-Authenticate` wird durchgereicht, kein Redirect auf `/de/login`).
 Login-API mit Basic → opaque Token nur im Response-Body. Die UI sendet danach `Authorization: Bearer` und `X-Docman-Token`.
 NGINX gibt Bearer nicht als `Authorization` an eXist weiter: `auth_request` sieht den Header im Subrequest nicht, und Jetty versteht nur Basic.
 Stattdessen `X-Docman-Token` (UI) und `X-Docman-Bearer` (von NGINX aus dem ursprünglichen Bearer kopiert). Logout widerruft den Token.
