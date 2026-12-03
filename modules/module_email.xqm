@@ -489,7 +489,7 @@ declare function local:counts-for-chunk($box as element(mailbox), $folder as xs:
 			()
 		else
 			for $record in local:fetch-records(for $line in $fetched/line return string($line))
-			let $number := replace($record, '^\* (\d+)\s+FETCH\b.*$', '$1')
+			let $number := replace($record, '^\* (\d+)\s+FETCH(\s.*)?$', '$1')
 			where matches($number, '^\d+$')
 			let $tally := local:structure-tally($record)
 			return
