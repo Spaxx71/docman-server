@@ -900,32 +900,441 @@ declare function banking:importStatementCSV($home-data, $tenant as xs:string, $c
 
 
 
-declare function banking:importHibiscus($home-data as xs:string, $tenant as xs:string, $xmlHibiscus as item(), $from as xs:date?, $till as xs:date?, $hibiscusAccount as xs:string?, $bank-account as xs:string?, $doImport as xs:boolean?) as element()? {
+(: Jamaica/Jameica-Hibiscus (Willuhn) ist gröber als FinTS.
+   Vorhandene Bewegungen bleiben: gleiche ID oder gleicher Buchungsschlüssel
+   (Valuta, Betrag, Richtung, IBAN bzw. Name) wird nicht ersetzt, nur ergänzt. :)
 
-	let $start := if ($from castable as xs:date) then xs:date($from) else xs:date('2000-01-01') 
-	let $end := if ($till castable as xs:date) then xs:date($till) else current-date()
+declare function local:hibiscus-parse($body as item()*) as document-node()? {
+	if (empty($body)) then ()
+	else if ($body instance of document-node()) then $body
+	else if ($body instance of element()) then document { $body }
+	else
+		try { parse-xml(replace(string($body), '^\x{FEFF}', '')) } catch * { () }
+};
 
-	let $bank := collection($home-data||'/'||$tenant||'/'||format-date($end,'[Y0000]'))/BankAccount[@kto=$bank-account]
-	let $bank-details := $bank/BankAccountDetail
+declare function local:hibiscus-field($object as element(), $name as xs:string) as xs:string {
+	normalize-space(string($object/*[local-name() = $name][1]))
+};
 
-	let $xslt := doc('functions/banking_import_hibiscus.xsl')
-	let $xslParam :=   <parameters>
-			<param name="home-web-gui" value="$home-web-gui"/>
-			<param name="tenant" value="$tenant"/>
-			<param name="year" value="$year"/>
-			<param name="resource-id" value="$record"/>
-		</parameters>
-	let $bankingBase := transform:transform($xmlHibiscus, $xslt, $xslParam)
-	let $banking := local:updateAccountingID($bank-details/IBAN, (), $bankingBase)
-	let $schema := doc('/db/apps/docman/resources/Bank.xsd')
+declare function local:hibiscus-object-id($object as element()) as xs:string {
+	let $attr := normalize-space(string($object/@id))
+	return if ($attr != '') then $attr else local:hibiscus-field($object, 'id')
+};
 
-	return 
-		if (not(validation:jaxv($banking, $schema))) then
-			error(xs:QName('docman:NotSchemaConform'),'The Hibiscus update can not be handled, as it is not schema conform.', validation:jaxv-report($banking, $schema))
-		else if ($doImport = true()) then
-				<insert status="fine">{update insert $banking//BankAccount[@kto=$hibiscusAccount]/Accountings/Accounting[xs:date(ValueDate) >= $start and xs:date(ValueDate) <= $end] into $bank//Accountings}</insert>
+declare function local:hibiscus-kind($doc as document-node(), $token as xs:string) as element()* {
+	$doc//*[local-name() = 'object'][contains(string((@type, @class)[1]), $token)]
+};
+
+declare function local:hibiscus-date($value as xs:string) as xs:date? {
+	let $v := normalize-space($value)
+	return
+		if ($v castable as xs:date) then xs:date($v)
+		else if ($v castable as xs:dateTime) then xs:date(xs:dateTime($v))
+		else if (matches($v, '^\d{4}-\d{2}-\d{2}')) then xs:date(substring($v, 1, 10))
+		else if (matches($v, '^\d{1,2}\.\d{1,2}\.\d{4}')) then
+			let $p := tokenize(replace($v, '^(\d{1,2}\.\d{1,2}\.\d{4}).*$', '$1'), '\.')
+			return xs:date(concat($p[3], '-', format-number(xs:integer($p[2]), '00'), '-', format-number(xs:integer($p[1]), '00')))
+		else if (matches($v, '^\d{8}')) then
+			xs:date(concat(substring($v, 1, 4), '-', substring($v, 5, 2), '-', substring($v, 7, 2)))
+		else ()
+};
+
+declare function local:hibiscus-decimal($value as xs:string) as xs:decimal? {
+	let $clean := translate(normalize-space($value), '−', '-')
+	let $num := replace($clean, '[^0-9,.\-]', '')
+	let $dot :=
+		if (matches($num, '^-?\d{1,3}(\.\d{3})+(,\d+)?$')) then translate(translate($num, '.', ''), ',', '.')
+		else if (matches($num, '^-?\d{1,3}(,\d{3})+(\.\d+)?$')) then translate($num, ',', '')
+		else translate($num, ',', '.')
+	return if ($dot castable as xs:decimal) then xs:decimal($dot) else ()
+};
+
+declare function local:same-number($a as xs:string, $b as xs:string) as xs:boolean {
+	$a != '' and $b != '' and (
+		$a = $b
+		or ($a castable as xs:integer and $b castable as xs:integer and xs:integer($a) = xs:integer($b))
+	)
+};
+
+declare function local:hibiscus-lines($object as element()) as xs:string* {
+	let $nl := codepoints-to-string(10)
+	for $raw in (
+		local:hibiscus-field($object, 'zweck'),
+		local:hibiscus-field($object, 'zweck2'),
+		local:hibiscus-field($object, 'zweck3')
+	)
+	let $marked := replace($raw, '(^|\s)((ABWA|CHGS|CRED|CREF|EREF|KREF|MREF|OAMT|SVWZ)\+)', concat('$1', $nl, '$2'))
+	return
+		for $line in tokenize($marked, '\r\n|\n|\r')
+		let $text := normalize-space($line)
+		where $text != ''
+		return $text
+};
+
+declare function local:sepa-value($lines as xs:string*, $code as xs:string) as xs:string {
+	let $prefix := concat($code, '+')
+	let $hit := ($lines[starts-with(., $prefix)])[1]
+	return if ($hit) then normalize-space(substring($hit, string-length($prefix) + 1)) else ''
+};
+
+declare function local:sepa-tag($line as xs:string) as xs:boolean {
+	matches($line, '^(ABWA|CHGS|CRED|CREF|EREF|KREF|MREF|OAMT|SVWZ)\+')
+};
+
+declare function local:gv-label($code as xs:string, $art as xs:string) as xs:string {
+	if ($code = '008') then 'Dauerauftrag Belastung'
+	else if ($code = '082') then 'Einzahlungen'
+	else if ($code = '083') then 'Auszahlungen'
+	else if ($code = '105') then 'SEPA Direct Debit (Einzelbuchung-Soll, Core)'
+	else if ($code = '106') then 'SEPA Cards Clearing (Einzelbuchung-Soll)'
+	else if ($code = '107') then 'SEPA Direct Debit (Einzelbuchung-Soll, mit Karte am PoS)'
+	else if ($code = '116') then 'SEPA Credit Transfer (Einzelbuchung-Soll)'
+	else if ($code = '117') then 'SEPA Credit Transfer (Dauerauftrag-Soll)'
+	else if ($code = '152') then 'SEPA Dauerauftragsgutschrift'
+	else if ($code = '166') then 'SEPA Credit Transfer (Einzelbuchung-Haben)'
+	else if ($code = '181') then 'SEPA Direct Debit (Haben Wiedergutschrift, Core)'
+	else if ($code = '805') then 'Abschluss'
+	else if ($code = '835') then 'Sonstige nicht definierte GV-Arten'
+	else if ($art != '') then $art
+	else if ($code != '') then concat('GV ', $code)
+	else 'Umsatz'
+};
+
+declare function local:hibiscus-accounting($umsatz as element(), $currency as xs:string) as element(Accounting)? {
+	let $value-date := local:hibiscus-date(local:hibiscus-field($umsatz, 'valuta'))
+	let $booking-date := (local:hibiscus-date(local:hibiscus-field($umsatz, 'datum')), $value-date)[1]
+	let $amount := local:hibiscus-decimal(local:hibiscus-field($umsatz, 'betrag'))
+	return
+		if (empty($value-date) or empty($booking-date) or empty($amount)) then ()
 		else
-			$banking
+			let $lines := local:hibiscus-lines($umsatz)
+			let $svwz-at := (for $line at $i in $lines where starts-with($line, 'SVWZ+') return $i)[1]
+			let $payment-lines :=
+				if ($svwz-at) then
+					for $line at $i in $lines
+					where $i ge $svwz-at and not(local:sepa-tag($line) and not(starts-with($line, 'SVWZ+')))
+					return if (starts-with($line, 'SVWZ+')) then normalize-space(substring($line, 6)) else $line
+				else
+					$lines[not(local:sepa-tag(.))]
+			let $usage-lines :=
+				if ($svwz-at) then
+					for $line at $i in $lines
+					where $i lt $svwz-at and not(local:sepa-tag($line))
+					return $line
+				else ()
+			let $payment := normalize-space(string-join($payment-lines, ' '))
+			let $usage := normalize-space(string-join($usage-lines, ' '))
+			let $gv := local:hibiscus-field($umsatz, 'gvcode')
+			let $art := local:hibiscus-field($umsatz, 'art')
+			let $saldo := (local:hibiscus-decimal(local:hibiscus-field($umsatz, 'saldo')), xs:decimal(0))[1]
+			let $oid := local:hibiscus-object-id($umsatz)
+			let $recipient := local:hibiscus-field($umsatz, 'empfaenger_name')
+			let $iban := upper-case(replace(local:hibiscus-field($umsatz, 'empfaenger_konto'), '\s', ''))
+			let $bic := upper-case(replace(local:hibiscus-field($umsatz, 'empfaenger_blz'), '\s', ''))
+			let $customer :=
+				let $direct := local:hibiscus-field($umsatz, 'customerref')
+				let $from-line := (local:sepa-value($lines, 'CREF'), local:sepa-value($lines, 'KREF'))[normalize-space(.) != ''][1]
+				let $value := if ($direct != '') then $direct else string($from-line)
+				return if ($value = '' or upper-case($value) = 'NONREF') then '' else $value
+			let $end-to-end :=
+				let $direct := local:hibiscus-field($umsatz, 'endtoendid')
+				let $from-line := local:sepa-value($lines, 'EREF')
+				let $value := if ($direct != '') then $direct else $from-line
+				return if ($value = '' or upper-case($value) = 'NOTPROVIDED') then '' else $value
+			let $mandate :=
+				let $direct := local:hibiscus-field($umsatz, 'mandateid')
+				let $from-line := local:sepa-value($lines, 'MREF')
+				return if ($direct != '') then $direct else $from-line
+			let $creditor := local:sepa-value($lines, 'CRED')
+			let $abwa := local:sepa-value($lines, 'ABWA')
+			let $charges := local:sepa-value($lines, 'CHGS')
+			let $original := local:sepa-value($lines, 'OAMT')
+			let $unit := if (matches($currency, '^[A-Za-z]{3}$')) then upper-case($currency) else 'EUR'
+			return
+				<Accounting
+					origin="Hibiscus"
+					saldoAmount="{format-number($saldo, '0.00')}"
+					saldoTimestamp="{concat(format-date($booking-date, '[Y0000]-[M00]-[D00]'), 'T00:00:00')}"
+					isStorno="{if (contains(lower-case($art), 'storno')) then 'true' else 'false'}">
+					{ if ($oid != '') then attribute oid { $oid } else () }
+					{ if (matches($gv, '^1\d\d$')) then attribute isSepa { 'true' } else () }
+					<SalesType key="{$gv}">{local:gv-label($gv, $art)}</SalesType>
+					<BookingDate>{format-date($booking-date, '[Y0000]-[M00]-[D00]')}</BookingDate>
+					<ValueDate>{format-date($value-date, '[Y0000]-[M00]-[D00]')}</ValueDate>
+					{ if ($end-to-end != '') then <EndToEndRef>{$end-to-end}</EndToEndRef> else () }
+					{ if ($customer != '') then <CustomerRef>{$customer}</CustomerRef> else () }
+					{ if ($mandate != '') then <MandantRef>{$mandate}</MandantRef> else () }
+					{ if ($creditor != '') then <CreditorID>{$creditor}</CreditorID> else () }
+					{ if ($original != '') then <OriginalAmount>{$original}</OriginalAmount> else () }
+					{ if ($charges != '') then <ExternalCosts>{$charges}</ExternalCosts> else () }
+					<Amount type="{if ($amount lt 0) then 'DEBIT' else 'CREDIT'}">{format-number($amount, '0.00')}</Amount>
+					<CurrencyUnit>{$unit}</CurrencyUnit>
+					{ if ($abwa != '') then <DivergentRecepient type="ABWA">{$abwa}</DivergentRecepient> else () }
+					{ if ($recipient != '') then <Recipient>{$recipient}</Recipient> else () }
+					{ if ($iban != '') then <IBAN>{$iban}</IBAN> else () }
+					{ if ($bic != '') then <BIC>{$bic}</BIC> else () }
+					{ if ($payment != '') then <PaymentDetail>{$payment}</PaymentDetail> else () }
+					{ if ($usage != '') then <Usage>{$usage}</Usage> else () }
+				</Accounting>
+};
+
+(: Umsatz-Export ohne KontoImpl: eine Hülle je konto_id, Zuordnung über die UI. :)
+declare function local:hibiscus-synthetic-account($id as xs:string) as element(BankAccount) {
+	<BankAccount kto="{$id}" hibiscus-id="{$id}" iban="" blz="" name="{concat('Hibiscus-Konto ', $id)}" holder="" currency="EUR" origin="Hibiscus">
+		<BankAccountDetail>
+			<BankName/>
+			<AccountName>{concat('Hibiscus-Konto ', $id)}</AccountName>
+			<AccountNick>{concat('Hibiscus-Konto ', $id)}</AccountNick>
+			<KTNR>{$id}</KTNR>
+			<BLZ/>
+			<IBAN/>
+			<BIC/>
+			<CustomerName/>
+			<CurrencyUnit>EUR</CurrencyUnit>
+			<Notes/>
+		</BankAccountDetail>
+	</BankAccount>
+};
+
+declare function local:hibiscus-shell($konto as element()) as element(BankAccount) {
+	let $id := local:hibiscus-object-id($konto)
+	let $kto-raw := local:hibiscus-field($konto, 'kontonummer')
+	let $kto := if ($kto-raw != '') then $kto-raw else concat('id', $id)
+	let $iban := upper-case(replace(local:hibiscus-field($konto, 'iban'), '\s', ''))
+	let $blz := local:hibiscus-field($konto, 'blz')
+	let $bic := upper-case(replace(local:hibiscus-field($konto, 'bic'), '\s', ''))
+	let $name := local:hibiscus-field($konto, 'name')
+	let $holder := local:hibiscus-field($konto, 'bezeichnung')
+	let $notes := (local:hibiscus-field($konto, 'notes'), local:hibiscus-field($konto, 'kommentar'))[normalize-space(.) != ''][1]
+	let $raw-cur := upper-case((local:hibiscus-field($konto, 'waehrung'), local:hibiscus-field($konto, 'currency'))[normalize-space(.) != ''][1])
+	let $currency := if (matches(string($raw-cur), '^[A-Z]{3}$')) then string($raw-cur) else 'EUR'
+	return
+		<BankAccount kto="{$kto}" hibiscus-id="{$id}" iban="{$iban}" blz="{$blz}" name="{$name}" holder="{$holder}" currency="{$currency}" origin="Hibiscus">
+			<BankAccountDetail>
+				<BankName/>
+				<AccountName>{if ($name != '') then $name else concat('Konto ', $id)}</AccountName>
+				<AccountNick>{$name}</AccountNick>
+				<KTNR>{$kto}</KTNR>
+				<BLZ>{$blz}</BLZ>
+				<IBAN>{$iban}</IBAN>
+				<BIC>{$bic}</BIC>
+				<CustomerName>{string($holder)}</CustomerName>
+				<CurrencyUnit>{$currency}</CurrencyUnit>
+				<Notes>{string($notes)}</Notes>
+			</BankAccountDetail>
+		</BankAccount>
+};
+
+declare function local:select-hibiscus-account($accounts as element(BankAccount)*, $wanted as xs:string, $bank as element(BankAccount)?) as element(BankAccount)? {
+	if ($wanted != '') then
+		($accounts[
+			@kto = $wanted
+			or upper-case(string(@iban)) = upper-case($wanted)
+			or local:same-number(string(@kto), $wanted)
+		])[1]
+	else if (count($accounts) = 1) then $accounts
+	else if (empty($bank)) then ()
+	else
+		let $iban := upper-case(replace(normalize-space(string($bank/BankAccountDetail/IBAN)), '\s', ''))
+		let $ktnr := normalize-space(string($bank/BankAccountDetail/KTNR))
+		let $kto := normalize-space(string($bank/@kto))
+		let $blz := normalize-space(string($bank/BankAccountDetail/BLZ))
+		let $by-iban := $accounts[string(@iban) = $iban][$iban != '']
+		let $by-blz := $accounts[local:same-number(string(@kto), $ktnr) and string(@blz) = $blz][$blz != '' and $ktnr != '']
+		let $by-kto := $accounts[local:same-number(string(@kto), $ktnr) or local:same-number(string(@kto), $kto)]
+		return
+			if (count($by-iban) = 1) then $by-iban
+			else if (count($by-blz) = 1) then $by-blz
+			else if (count($by-kto) = 1) then $by-kto
+			else ()
+};
+
+declare function local:money-key($value as xs:string?) as xs:string {
+	let $n := local:hibiscus-decimal(string($value))
+	return format-number(abs(($n, xs:decimal(0))[1]), '0.00')
+};
+
+declare function local:movement-key($accounting as element(Accounting)) as xs:string {
+	let $iban := upper-case(replace(normalize-space(string($accounting/IBAN)), '\s', ''))
+	let $party :=
+		if ($iban != '') then $iban
+		else upper-case(normalize-space(replace(string($accounting/Recipient), '\s+', ' ')))
+	return string-join((
+		normalize-space(string($accounting/ValueDate)),
+		local:money-key(string($accounting/Amount)),
+		upper-case(normalize-space(string($accounting/Amount/@type))),
+		$party
+	), '|')
+};
+
+declare function local:kept-line($row as element(Accounting), $reason as xs:string) as element(kept) {
+	<kept reason="{$reason}" id="{string($row/@id)}" valueDate="{string($row/ValueDate)}" amount="{normalize-space(string($row/Amount))}" type="{string($row/Amount/@type)}" recipient="{normalize-space(string($row/Recipient))}"/>
+};
+
+declare function local:pending-line($row as element(Accounting)) as element(pending) {
+	<pending valueDate="{string($row/ValueDate)}" amount="{normalize-space(string($row/Amount))}" type="{string($row/Amount/@type)}" recipient="{normalize-space(string($row/Recipient))}">
+		{$row}
+	</pending>
+};
+
+declare function local:hibiscus-decisions($incoming as element(Accounting)*, $existing as element(Accounting)*) as element()* {
+	let $used := distinct-values($existing/@id)
+	let $id-hits := $incoming[@id = $used]
+	let $fresh := $incoming[not(@id = $used)]
+	let $pool := $existing[not(@id = $id-hits/@id)]
+	return (
+		for $row in $id-hits return local:kept-line($row, 'id'),
+		for $row in $fresh
+		group by $key := local:movement-key($row)
+		let $left := count($pool[local:movement-key(.) = $key])
+		return (
+			for $item in subsequence($row, 1, $left) return local:kept-line($item, 'existing'),
+			for $item in subsequence($row, $left + 1) return local:pending-line($item)
+		)
+	)
+};
+
+declare function banking:importHibiscus($home-data as xs:string, $tenant as xs:string, $xmlHibiscus as item(), $from as xs:date?, $till as xs:date?, $hibiscusAccount as xs:string?, $bank-account as xs:string?, $doImport as xs:boolean?) as element()? {
+	let $start := if ($from castable as xs:date) then xs:date($from) else xs:date('2000-01-01')
+	let $end := if ($till castable as xs:date) then xs:date($till) else current-date()
+	let $doc := local:hibiscus-parse($xmlHibiscus)
+	let $konten := if ($doc) then local:hibiscus-kind($doc, 'KontoImpl') else ()
+	let $umsaetze := if ($doc) then local:hibiscus-kind($doc, 'UmsatzImpl') else ()
+	let $shells :=
+		if (exists($konten)) then
+			for $konto in $konten return local:hibiscus-shell($konto)
+		else
+			for $id in distinct-values(
+				for $ums in $umsaetze
+				let $kid := local:hibiscus-field($ums, 'konto_id')
+				return if ($kid = '') then '0' else $kid
+			)
+			return local:hibiscus-synthetic-account($id)
+	let $year := format-date($end, '[Y0000]')
+	let $bank :=
+		if (normalize-space(string($bank-account)) = '') then ()
+		else (collection($home-data || '/' || $tenant || '/' || $year)/BankAccount[@kto = $bank-account])[1]
+	let $want := normalize-space(string($hibiscusAccount))
+	let $selected := local:select-hibiscus-account($shells, $want, $bank)
+	let $built :=
+		for $ums in $umsaetze
+		let $raw-kid := local:hibiscus-field($ums, 'konto_id')
+		let $kid := if ($raw-kid = '' and empty($konten)) then '0' else $raw-kid
+		let $currency := string(($shells[@hibiscus-id = $kid]/@currency, 'EUR')[1])
+		let $acc := local:hibiscus-accounting($ums, $currency)
+		where exists($acc)
+		order by $kid, string($acc/ValueDate), local:hibiscus-object-id($ums)
+		return <built konto="{$kid}">{$acc}</built>
+	let $selected-rows := if ($selected) then $built[@konto = $selected/@hibiscus-id]/Accounting else ()
+	let $with-ids :=
+		if (exists($selected) and exists($bank) and exists($selected-rows)) then
+			local:updateAccountingID(string($bank/BankAccountDetail/IBAN), (), <Accountings saldoInitAmount="0.00">{$selected-rows}</Accountings>)
+		else if (exists($selected-rows)) then
+			<Accountings saldoInitAmount="0.00">{$selected-rows}</Accountings>
+		else
+			<Accountings saldoInitAmount="0.00"/>
+	let $in-range := $with-ids/Accounting[xs:date(ValueDate) >= $start and xs:date(ValueDate) <= $end]
+	let $existing := if ($bank) then $bank/Accountings/Accounting else ()
+	let $plan := if (exists($selected) and exists($bank)) then local:hibiscus-decisions($in-range, $existing) else ()
+	let $new-rows := $plan[self::pending]/Accounting
+	let $raw-selected :=
+		if (empty($selected)) then 0
+		else count($umsaetze[
+			(if (local:hibiscus-field(., 'konto_id') = '' and empty($konten)) then '0' else local:hibiscus-field(., 'konto_id'))
+			= string($selected/@hibiscus-id)
+		])
+	let $invalid := if ($selected) then $raw-selected - count($built[@konto = $selected/@hibiscus-id]) else 0
+	let $bank-missing := normalize-space(string($bank-account)) != '' and empty($bank)
+	let $unknown := $want != '' and empty($selected) and exists($shells)
+	let $ambiguous := $want = '' and count($shells) gt 1 and empty($selected)
+	let $ready := exists($selected) and exists($bank) and not($unknown)
+	let $schema := doc('/db/apps/docman/resources/Bank.xsd')
+	let $check := <Accountings saldoInitAmount="0.00">{$new-rows}</Accountings>
+	let $schema-ok := empty($new-rows) or (exists($schema) and validation:jaxv($check, $schema))
+	let $schema-report := if ($schema-ok or empty($new-rows)) then () else validation:jaxv-report($check, $schema)
+	let $error-code :=
+		if (empty($doc)) then 'PARSE'
+		else if (empty($shells)) then 'FORMAT'
+		else if ($start gt $end) then 'PERIOD'
+		else if ($bank-missing) then 'NO_BANK'
+		else if ($unknown) then 'HIBISCUS_UNKNOWN'
+		else if ($ambiguous) then 'HIBISCUS_ACCOUNT'
+		else if (not($schema-ok)) then 'SCHEMA'
+		else ''
+	let $error-text :=
+		if ($error-code = 'PARSE') then 'Die Datei ist kein lesbares XML.'
+		else if ($error-code = 'FORMAT') then 'Die Datei enthält kein Jamaica-Hibiscus-Export (Jameica/Willuhn, KontoImpl).'
+		else if ($error-code = 'PERIOD') then 'Der Zeitraum ist ungültig.'
+		else if ($error-code = 'NO_BANK') then concat('Kein Bankkonto ', $bank-account, ' im Jahr ', $year, '.')
+		else if ($error-code = 'HIBISCUS_UNKNOWN') then concat('Das Hibiscus-Konto ', $want, ' kommt in der Datei nicht vor.')
+		else if ($error-code = 'HIBISCUS_ACCOUNT') then 'Die Datei enthält mehrere Hibiscus-Konten. Bitte das Konto wählen, das zu diesem Docman-Konto gehört.'
+		else if ($error-code = 'SCHEMA') then normalize-space(string($schema-report))
+		else ''
+	let $can-write := $doImport = true() and $ready and $error-code = ''
+	return
+		<HibiscusImport>
+			<Parameter>
+				<From>{format-date($start, '[Y0000]-[M00]-[D00]')}</From>
+				<Till>{format-date($end, '[Y0000]-[M00]-[D00]')}</Till>
+				<BankAccount>{$bank-account}</BankAccount>
+				<HibiscusAccount>{if ($selected) then string($selected/@kto) else $want}</HibiscusAccount>
+				<Import>{if ($doImport = true()) then 'yes' else 'no'}</Import>
+			</Parameter>
+			<HibiscusAccounts>
+				{
+					for $shell in $shells
+					let $id := string($shell/@hibiscus-id)
+					let $is-sel := exists($selected) and $id = string($selected/@hibiscus-id)
+					return
+						<Account
+							kto="{string($shell/@kto)}"
+							iban="{string($shell/@iban)}"
+							blz="{string($shell/@blz)}"
+							name="{string($shell/@name)}"
+							holder="{string($shell/@holder)}"
+							count="{count($built[@konto = $id])}"
+							inRange="{count($built[@konto = $id]/Accounting[xs:date(ValueDate) >= $start and xs:date(ValueDate) <= $end])}"
+							matched="{if ($is-sel) then 'true' else 'false'}"/>
+				}
+			</HibiscusAccounts>
+			<Summary
+				ready="{if ($ready and $error-code = '') then 'true' else 'false'}"
+				inserted="{count($plan[self::pending])}"
+				kept="{count($plan[self::kept])}"
+				total="{count($in-range)}"
+				invalid="{$invalid}"
+				hibiscus-account="{if ($selected) then string($selected/@kto) else ''}"/>
+			<Note>Jamaica-Hibiscus-Daten sind ungenauer als FinTS. Vorhandene Kontobewegungen werden nicht ersetzt, es werden nur fehlende Umsätze ergänzt.</Note>
+			{ if ($error-code != '') then <error code="{$error-code}">{$error-text}</error> else () }
+			<BankAccounts>
+				{
+					for $shell in $shells
+					let $is-sel := exists($selected) and string($shell/@hibiscus-id) = string($selected/@hibiscus-id)
+					return
+						<BankAccount>
+							{$shell/@*}
+							{ attribute matched { if ($is-sel) then 'true' else 'false' } }
+							{ attribute movementCount { count($built[@konto = $shell/@hibiscus-id]) } }
+							{$shell/*}
+							{ if ($is-sel) then <Accountings saldoInitAmount="0.00">{$in-range}</Accountings> else () }
+						</BankAccount>
+				}
+			</BankAccounts>
+			{ if ($can-write) then <import status="fine"/> else () }
+			{ subsequence($plan[self::kept], 1, 12) }
+			{ subsequence($plan[self::pending], 1, 12) }
+			{
+				if (not($can-write) or empty($new-rows)) then ()
+				else if (empty($bank/Accountings)) then
+					<insert status="fine">{
+						update insert <Accountings saldoInitAmount="0.00">{$new-rows}</Accountings> into $bank
+					}</insert>
+				else
+					for $row in $new-rows
+					order by string($row/ValueDate), string($row/@id)
+					return <insert status="fine">{update insert $row into $bank/Accountings}</insert>
+			}
+		</HibiscusImport>
 };
 
 

@@ -670,6 +670,64 @@ function dmbank:updateViaFinTSXml($user as xs:string*, $tenant as xs:string, $ye
 	dmbank:updateViaFinTSJson($user, $tenant, $year, $bank-account, $from-input, $till-input, $import)
 };
 
+(:
+Jamaica/Jameica Hibiscus (Willuhn) XML-Export als Kontobewegungen.
+POST /docman/xml/tenants/{tenant}/years/{year}/banks/{kto}/hibiscus?from=&till=&import=yes|no&hibiscus-account=
+Vorhandene Bewegungen werden nicht überschrieben.
+:)
+declare
+    %rest:POST("{$body}")
+    %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/banks/{$bank-account}/hibiscus")
+    %rest:query-param("user", "{$user}", "Guest")
+    %rest:query-param("from", "{$from-input}", "")
+    %rest:query-param("till", "{$till-input}", "")
+    %rest:query-param("import", "{$import}", "no")
+    %rest:query-param("hibiscus-account", "{$hibiscus-account}", "")
+    %rest:header-param("Authorization", "{$authorization}", "")
+    %rest:header-param("X-Docman-Token", "{$docman-token}", "")
+    %rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
+    %rest:consumes("application/xml")
+    %rest:consumes("text/xml")
+    %rest:consumes("application/octet-stream")
+    %output:method("xml")
+    %output:media-type("text/xml")
+function dmbank:importHibiscusXml($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string, $from-input, $till-input, $import, $hibiscus-account, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*, $body) {
+	try {
+		(: request:get-header() ist in RESTXQ leer; Token steht in den Header-Parametern. :)
+		let $credentials := ($authorization, $docman-token, $docman-bearer)
+		let $_ := user:requirePermission($main:home-data, $tenant, 'bankmovements', $bank-account, 'CHANGE', $credentials)
+		let $min-date := xs:date(concat($year, '-01-01'))
+		let $max-date := xs:date(concat($year, '-12-31'))
+		let $from := if ($from-input castable as xs:date) then max(($min-date, xs:date($from-input))) else $min-date
+		let $till := if ($till-input castable as xs:date) then min(($max-date, xs:date($till-input))) else $max-date
+		return
+			if ($from gt $till) then
+				<HibiscusImport>
+					<error code="PERIOD">Der Zeitraum muss im Jahr {$year} liegen.</error>
+				</HibiscusImport>
+			else
+				banking:importHibiscus(
+					$main:home-data,
+					$tenant,
+					$body,
+					$from,
+					$till,
+					$hibiscus-account,
+					$bank-account,
+					$import = 'yes'
+				)
+	}
+	catch * {
+		(
+			<rest:response>
+				<http:response status="400" message="Hibiscus import failed"/>
+			</rest:response>
+			,
+			<error>{$err:code, $err:description}</error>
+		)
+	}
+};
+
 (: FinTS connection probe / setup wizard :)
 declare
     %rest:POST("{$body}")
