@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from xml.sax.saxutils import escape
 
 from docman_intelligence.assign import Word, assign_words
+
+# XML 1.0: Tab, LF, CR und die druckbaren Bereiche. Steuerzeichen aus OCR sonst parse-xml.
+_INVALID_XML = re.compile(r"[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
+
+
+def xml_text(value) -> str:
+    return _INVALID_XML.sub("", str(value if value is not None else ""))
 
 # Ergebnis-Keys (intern) → FieldId
 FIELD_MAP = (
@@ -42,7 +50,7 @@ ARTICLE_MAP = (
 
 
 def _attr(value) -> str:
-    return escape(str(value if value is not None else ""), {'"': "&quot;"})
+    return escape(xml_text(value), {'"': "&quot;"})
 
 
 def _field_el(field_id: str, item: dict | None) -> str:
@@ -65,7 +73,7 @@ def plain_text(words: list) -> str:
             parts.append("\n")
         parts.append(getattr(word, "text", str(word)))
         last_page = page
-    return escape(" ".join(parts).replace(" \n ", "\n").strip())
+    return escape(xml_text(" ".join(parts).replace(" \n ", "\n").strip()))
 
 
 def render(result: dict) -> str:

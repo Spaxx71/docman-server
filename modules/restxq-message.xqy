@@ -32,6 +32,61 @@ declare namespace output="http://www.w3.org/2010/xslt-xquery-serialization";
 declare namespace http="http://expath.org/ns/http-client";
 declare namespace rerr= "http://exquery.org/ns/restxq/error";
 
+(: eXist liefert text/plain-PUT als xs:base64Binary. string() davon ist die Base64-Form, nicht der Klartext. :)
+declare function local:hbci-body-text($body) as xs:string {
+	if (empty($body)) then
+		''
+	else if ($body instance of xs:base64Binary) then
+		local:maybe-decode-hbci-text(
+			try { util:binary-to-string($body, 'UTF-8') }
+			catch * { string($body) }
+		)
+	else if ($body instance of document-node() or $body instance of element()) then
+		local:maybe-decode-hbci-text(serialize($body))
+	else
+		local:maybe-decode-hbci-text(string($body))
+};
+
+declare function local:maybe-decode-hbci-text($text as xs:string?) as xs:string {
+	let $raw := string($text)
+	let $compact := replace(normalize-space($raw), '\s', '')
+	let $encoded :=
+		not(contains($raw, '<'))
+		and not(matches($raw, '\s'))
+		and string-length($compact) ge 8
+		and (string-length($compact) mod 4 = 0)
+		and matches($compact, '^[A-Za-z0-9+/]+={0,2}$')
+	return
+		if (not($encoded)) then
+			$raw
+		else
+			let $decoded :=
+				try { util:base64-decode($compact) }
+				catch * { '' }
+			let $controls :=
+				some $cp in string-to-codepoints($decoded)
+				satisfies ($cp lt 9 or $cp = (11, 12) or ($cp ge 14 and $cp le 31))
+			let $readable :=
+				$decoded != ''
+				and not($controls)
+				and (
+					contains($decoded, '<')
+					or contains($decoded, ' ')
+					or matches($decoded, '^[A-Z][A-Z0-9_]{2,}')
+				)
+			return
+				if ($readable) then $decoded else $raw
+};
+
+declare function local:hbci-message-type($text as xs:string) as xs:string {
+	if (contains($text, 'type="flicker"') or contains($text, "type='flicker'")) then 'flicker'
+	else if (contains($text, 'type="qr"') or contains($text, "type='qr'")) then 'qr'
+	else if (contains($text, 'type="photo"') or contains($text, "type='photo'")) then 'photo'
+	else if (contains($text, 'type="decoupled"') or contains($text, "type='decoupled'")) then 'decoupled'
+	else if (contains($text, '<Challenge')) then 'challenge'
+	else 'text'
+};
+
 
 (: 
 RECEIVE Messages (at the HBCI/FinTS Module) from Docman
@@ -98,6 +153,10 @@ Send Messages (from the HBCI/FinTS Module) to Docman
 declare
     %rest:PUT("{$body}")
     %rest:path("/docman/text/tenants/{$tenant}/messages/{$message-id}/send")
+    %rest:consumes("text/plain")
+    %rest:consumes("application/xml")
+    %rest:consumes("text/xml")
+    %rest:consumes("application/octet-stream")
 	%rest:form-param("input","{$body}", "")
     %rest:query-param("user", "{$user}", "Guest")
 	%output:method("text")
@@ -105,22 +164,12 @@ declare
 function dmmessage:putMessage($user as xs:string*, $tenant as xs:string, $message-id as xs:string, $body) {
 
 	let $doc := doc(concat($main:home-data,'/','hbci_',$message-id,'_receive.dm.xml'))
-	let $text :=
-		typeswitch ($body)
-			case xs:string return $body
-			case node() return serialize($body)
-			default return string($body)
+	let $text := local:hbci-body-text($body)
 	return
 		if (normalize-space($text) = '') then
 			"Empty message ignored"
 		else
-			let $type :=
-				if (contains($text, 'type="flicker"') or contains($text, "type='flicker'")) then 'flicker'
-				else if (contains($text, 'type="qr"') or contains($text, "type='qr'")) then 'qr'
-				else if (contains($text, 'type="photo"') or contains($text, "type='photo'")) then 'photo'
-				else if (contains($text, 'type="decoupled"') or contains($text, "type='decoupled'")) then 'decoupled'
-				else if (contains($text, '<Challenge')) then 'challenge'
-				else 'text'
+			let $type := local:hbci-message-type($text)
 			(: Immer als Textknoten speichern, damit Challenge-XML in string($message) erhalten bleibt. :)
 			let $node := element Message {
 				attribute timestamp { current-dateTime() },
@@ -153,13 +202,14 @@ function dmmessage:getMessageFromHbciJson($user as xs:string*, $tenant as xs:str
 	let $jdatatxt := json:serialize($jdata)
 	:)
 		for $message at $id in $data/Messages/Message
+		let $text := local:maybe-decode-hbci-text(string($message))
 		where $message/@timestamp > current-dateTime() - xs:dayTimeDuration("P1D")
 		return
 			map {
 				"nr": $id,
 				"timestamp": substring($message/@timestamp/data(),1,19),
-				"type": string(($message/@type, 'text')[1]),
-				"text": string($message)
+				"type": local:hbci-message-type($text),
+				"text": $text
 			}
 };
 
@@ -174,9 +224,10 @@ function dmmessage:getMessageFromHbciXml($user as xs:string*, $tenant as xs:stri
 	return
 		<Messages>{
 			for $message at $id in $data/Messages/Message
+			let $text := local:maybe-decode-hbci-text(string($message))
 			where $message/@timestamp > current-dateTime() - xs:dayTimeDuration("P1D")
 			return
-				<Message nr="{$id}" timestamp="{substring($message/@timestamp/data(),1,19)}">{$message/text()}</Message>
+				<Message nr="{$id}" timestamp="{substring($message/@timestamp/data(),1,19)}" type="{local:hbci-message-type($text)}">{$text}</Message>
 		}</Messages>
 };
 

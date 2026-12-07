@@ -47,9 +47,9 @@ declare function banking:passport-token($value as xs:string?) as xs:string {
 	return if ($safe != '') then $safe else 'unknown'
 };
 
-(: Persistent passport path: absolute Passport/@url or EXIST_HOME/docman-passports.
-   Shared per bank login: passport_{BLZ}_{UserID}.dat (not per Unterkonto/@kto).
-   Relative placeholders and /tmp/passport*.dat are ignored. :)
+(: Persistent passport path.
+   A non-empty Passport/@url is the keystore location the user chose and is never replaced.
+   Only an empty url uses EXIST_HOME/docman-passports/passport_{BLZ}_{UserID}.dat. :)
 declare function banking:passport-path($bank as element(BankAccount)?, $account-id as xs:string) as xs:string {
 	let $online := $bank/BankAccountDetail/OnlineBanking
 	let $configured := normalize-space(string(($online/Passport/@url)[1]))
@@ -63,23 +63,49 @@ declare function banking:passport-path($bank as element(BankAccount)?, $account-
 		$account-id
 	)[1])
 	let $default := system:get-exist-home() || '/docman-passports/passport_' || $blz || '_' || $user-id || '.dat'
-	(: /tmp/passport*.dat is a legacy placeholder, not a stable store. :)
-	let $legacy-tmp := matches($configured, '^/tmp/passport.*\.dat$')
-	let $absolute :=
-		not($legacy-tmp)
-		and (
-			starts-with($configured, '/')
-			or matches($configured, '^[A-Za-z]:[/\\]')
-			or starts-with($configured, 'file:')
-		)
 	return
-		if ($configured != '' and $absolute) then
+		if ($configured != '') then
 			if (starts-with($configured, 'file:')) then
 				substring-after($configured, 'file:')
 			else
 				$configured
 		else
 			$default
+};
+
+(: Java new URL() braucht ein Schema. Relative /api/...-Pfade und leere URLs werden absolut. :)
+declare function banking:message-endpoint($stored as xs:string?, $tenant as xs:string, $bank-account as xs:string, $kind as xs:string) as xs:string {
+	let $origin := replace(main:request-origin(), '/+$', '')
+	let $fallback := $origin || '/api/text/tenants/' || $tenant || '/messages/' || $bank-account || '/' || $kind
+	let $raw := normalize-space(string($stored))
+	return
+		if ($raw = '') then
+			$fallback
+		else if (matches($raw, '^https?://', 'i')) then
+			$raw
+		else if (starts-with($raw, '/')) then
+			if ($origin = '') then $raw else $origin || $raw
+		else
+			$fallback
+};
+
+(: Leeres Passport/@url einmal nachziehen. Ein gesetzter Pfad bleibt, die Datei wird nicht ersetzt. :)
+declare function banking:persist-passport-url($bank as element(BankAccount)?, $passport as xs:string) as xs:string {
+	let $online := $bank/BankAccountDetail/OnlineBanking
+	let $node := ($online/Passport)[1]
+	let $configured := normalize-space(string($node/@url))
+	let $path := normalize-space($passport)
+	return
+		if ($path = '' or empty($online)) then
+			$path
+		else if (empty($node)) then (
+			update insert <Passport url="{$path}"/> into $online,
+			$path
+		) else if ($configured = '') then (
+			update value $node/@url with $path,
+			$path
+		) else
+			$path
 };
 
 declare function banking:as-string($value) as xs:string {
@@ -287,7 +313,7 @@ declare function banking:fints-probe(
 		else if (normalize-space($customer-id) != '') then $customer-id
 		else $bank-account
 	let $account-key := 'probe_' || $account-key-id || '_' || $bank-account
-	let $passport := banking:passport-path($bank, $account-key-id)
+	let $passport := banking:persist-passport-url($bank, banking:passport-path($bank, $account-key-id))
 	let $secret := banking:passport-secret($bank)
 	let $port := if (banking:as-string($online/Port) castable as xs:integer) then xs:integer(banking:as-string($online/Port)) else 443
 	let $blz := banking:as-string($detail/BLZ)
@@ -654,7 +680,28 @@ declare function local:day-of-year($date as xs:date, $year as xs:string) as xs:i
 	xs:integer(($date - xs:date(concat($year, '-01-01'))) div xs:dayTimeDuration('P1D')) + 1
 };
 
-(: Tage einmal gruppieren, Saldo linear fortschreiben — wie courseFromMovements. :)
+(: Startsaldo: Attribut wenn gesetzt; sonst aus chronologisch erster Buchung ableiten. :)
+declare function local:resolve-start-saldo($accountings as element(Accountings)?) as xs:double {
+	let $attr := if ($accountings/@saldoInitAmount castable as xs:double) then xs:double($accountings/@saldoInitAmount) else 0
+	return
+		if ($attr != 0) then
+			$attr
+		else
+			let $first := (
+				for $accounting in $accountings/Accounting
+				let $date := if ($accounting/ValueDate castable as xs:date) then xs:date($accounting/ValueDate) else ()
+				where exists($date)
+				order by $date
+				return $accounting
+			)[1]
+			return
+				if (empty($first) or not($first/@saldoAmount castable as xs:double)) then
+					$attr
+				else
+					round-half-to-even((xs:double($first/@saldoAmount) - local:movement-change($first)) * 100) div 100
+};
+
+(: Tage gruppieren; Tages-Saldo bevorzugt aus gespeichertem saldoAmount (wie UI-Tabelle). :)
 declare function local:balances-linear(
 	$accountings as element(Accounting)*,
 	$start-saldo as xs:double,
@@ -682,7 +729,8 @@ declare function local:balances-walk(
 		let $date := xs:date($day/@date)
 		let $rows := $day/Accounting
 		let $daily := round-half-to-even(sum($rows ! local:movement-change(.)) * 100) div 100
-		let $next := round-half-to-even(($saldo + $daily) * 100) div 100
+		let $stored := $rows[last()]/@saldoAmount
+		let $next := if ($stored castable as xs:double) then xs:double($stored) else round-half-to-even(($saldo + $daily) * 100) div 100
 		return (
 			<Balance
 				date="{$date}"
@@ -711,7 +759,7 @@ declare function banking:getAccountBalanceList($home-data as xs:string, $tenant 
 	else if ($bankAccountId castable as xs:integer and xs:integer($bankAccountId) = 0) then
 		let $col := $home-data || '/' || $tenant || '/' || $year
 		let $bankAccounts := collection($col)/BankAccount
-		let $start-saldo := sum($bankAccounts/Accountings/@saldoInitAmount)
+		let $start-saldo := sum(for $bank in $bankAccounts return local:resolve-start-saldo($bank/Accountings))
 		return
 			<Balances
 				tenantId="{$tenant}"
@@ -731,7 +779,7 @@ declare function banking:getAccountBalanceList($home-data as xs:string, $tenant 
 			if (empty($bankAccount)) then
 				<error>No Bank movements found for {$bankAccountId}</error>
 			else
-				let $start-saldo := xs:double(($bankAccount/Accountings/@saldoInitAmount, 0)[1])
+				let $start-saldo := local:resolve-start-saldo($bankAccount/Accountings)
 				return
 					<Balances
 						tenantId="{$tenant}"
@@ -900,16 +948,16 @@ declare function banking:importStatementCSV($home-data, $tenant as xs:string, $c
 
 
 
-(: Jamaica/Jameica-Hibiscus (Willuhn) ist gröber als FinTS.
-   Vorhandene Bewegungen bleiben: gleiche ID oder gleicher Buchungsschlüssel
-   (Valuta, Betrag, Richtung, IBAN bzw. Name) wird nicht ersetzt, nur ergänzt. :)
+(: Jamaica/Jameica-Hibiscus (Willuhn) und MT940 sind gröber als FinTS.
+   createAccountingID bleibt unverändert. Ob eine Zeile ergänzt wird, entscheiden
+   IBAN-Lage, Betrag, Valuta und Saldo sowie die schon stimmigen Saldo-Schritte. :)
 
 declare function local:hibiscus-parse($body as item()*) as document-node()? {
 	if (empty($body)) then ()
 	else if ($body instance of document-node()) then $body
 	else if ($body instance of element()) then document { $body }
 	else
-		try { parse-xml(replace(string($body), '^\x{FEFF}', '')) } catch * { () }
+		try { parse-xml(if (starts-with(string($body), codepoints-to-string(65279))) then substring(string($body), 2) else string($body)) } catch * { () }
 };
 
 declare function local:hibiscus-field($object as element(), $name as xs:string) as xs:string {
@@ -1149,49 +1197,212 @@ declare function local:select-hibiscus-account($accounts as element(BankAccount)
 			else ()
 };
 
-declare function local:money-key($value as xs:string?) as xs:string {
+declare function local:money-text($value as xs:string?) as xs:string {
 	let $n := local:hibiscus-decimal(string($value))
-	return format-number(abs(($n, xs:decimal(0))[1]), '0.00')
+	return if (exists($n)) then format-number($n, '0.00') else ''
 };
 
-declare function local:movement-key($accounting as element(Accounting)) as xs:string {
-	let $iban := upper-case(replace(normalize-space(string($accounting/IBAN)), '\s', ''))
-	let $party :=
-		if ($iban != '') then $iban
-		else upper-case(normalize-space(replace(string($accounting/Recipient), '\s+', ' ')))
-	return string-join((
-		normalize-space(string($accounting/ValueDate)),
-		local:money-key(string($accounting/Amount)),
-		upper-case(normalize-space(string($accounting/Amount/@type))),
-		$party
+(: Verwendungszweck, ohne den absoluten Saldo. Hibiscus-Salden liegen nicht auf der FinTS-Kette. :)
+declare function local:purpose-key($row as element(Accounting)) as xs:string {
+	let $detail := normalize-space(string-join(($row/PaymentDetail, $row/PaymentDetails/PaymentDetail)[normalize-space(.) != '']/string(), ' '))
+	let $text := if ($detail != '') then $detail else normalize-space(string-join($row/Usage/string(), ' '))
+	return upper-case(replace($text, '\s', ''))
+};
+
+(: Gleicher Schlüssel: IBAN beide leer oder beide gleich, dazu Betrag, Valuta und Verwendungszweck.
+   Eine gesetzte IBAN trifft keine leere. Der Empfängername und der Fremdsaldo zählen nicht. :)
+declare function local:presence-key($row as element(Accounting)) as xs:string {
+	string-join((
+		upper-case(replace(normalize-space(string($row/IBAN)), '\s', '')),
+		local:money-text(string($row/Amount)),
+		normalize-space(string($row/ValueDate)),
+		local:purpose-key($row)
 	), '|')
+};
+
+declare function local:chain-step-ok($previous as xs:decimal, $row as element(Accounting)) as xs:boolean {
+	let $amount := local:hibiscus-decimal(string($row/Amount))
+	let $saldo := local:hibiscus-decimal(string($row/@saldoAmount))
+	return exists($amount) and exists($saldo) and abs($saldo - ($previous + $amount)) le 0.01
+};
+
+declare function local:broken-steps($existing as element(Accounting)*, $saldo-init as xs:decimal) as xs:integer* {
+	for $row at $i in $existing
+	let $prev := if ($i = 1) then $saldo-init else (local:hibiscus-decimal(string($existing[$i - 1]/@saldoAmount)), xs:decimal(0))[1]
+	where not(local:chain-step-ok($prev, $row))
+	return $i
+};
+
+declare function local:push-pos($index as map(*), $key as xs:string, $pos as xs:integer) as map(*) {
+	if ($key = '') then $index
+	else
+		let $prev := if (map:contains($index, $key)) then $index($key) else array {}
+		return map:put($index, $key, array:append($prev, $pos))
+};
+
+declare function local:build-index($keys as array(*), $pos as xs:integer, $index as map(*)) as map(*) {
+	if ($pos > array:size($keys)) then $index
+	else local:build-index($keys, $pos + 1, local:push-pos($index, $keys($pos), $pos))
+};
+
+declare function local:first-free($bucket as array(*)?, $used as map(xs:integer, xs:boolean), $i as xs:integer) as xs:integer? {
+	if (empty($bucket) or $i > array:size($bucket)) then ()
+	else
+		let $ep := $bucket($i)
+		return if (map:contains($used, $ep)) then local:first-free($bucket, $used, $i + 1) else $ep
+};
+
+(: Treffer je Eingangszeile: vorhandene Position. Schlüssel werden einmal berechnet. :)
+declare function local:match-indexed(
+	$ids as array(*),
+	$keys as array(*),
+	$id-index as map(*),
+	$key-index as map(*),
+	$pos as xs:integer,
+	$n as xs:integer,
+	$used as map(xs:integer, xs:boolean),
+	$hit as map(xs:integer, xs:integer)
+) as map(xs:integer, xs:integer) {
+	if ($pos > $n) then $hit
+	else
+		let $id := $ids($pos)
+		let $id-bucket := if ($id != '' and map:contains($id-index, $id)) then $id-index($id) else ()
+		let $by-id := local:first-free($id-bucket, $used, 1)
+		let $key-bucket := if (map:contains($key-index, $keys($pos))) then $key-index($keys($pos)) else ()
+		let $ep := if (exists($by-id)) then $by-id else local:first-free($key-bucket, $used, 1)
+		return
+			if (empty($ep)) then local:match-indexed($ids, $keys, $id-index, $key-index, $pos + 1, $n, $used, $hit)
+			else local:match-indexed($ids, $keys, $id-index, $key-index, $pos + 1, $n, map:put($used, $ep, true()), map:put($hit, $pos, $ep))
+};
+
+(: Vorheriger Anker: größte vorhandene Position unter den früheren Treffern. :)
+declare function local:anchor-max($hit as map(xs:integer, xs:integer), $pos as xs:integer, $n as xs:integer, $carry as xs:integer, $out as array(*)) as array(*) {
+	if ($pos > $n) then $out
+	else if (map:contains($hit, $pos)) then
+		let $ep := $hit($pos)
+		return local:anchor-max($hit, $pos + 1, $n, if ($ep > $carry) then $ep else $carry, array:put($out, $pos, $carry))
+	else
+		local:anchor-max($hit, $pos + 1, $n, $carry, array:put($out, $pos, $carry))
+};
+
+(: Nächster Anker: kleinste vorhandene Position unter den späteren Treffern. 0 = keiner. :)
+declare function local:anchor-min($hit as map(xs:integer, xs:integer), $pos as xs:integer, $carry as xs:integer, $out as array(*)) as array(*) {
+	if ($pos < 1) then $out
+	else if (map:contains($hit, $pos)) then
+		let $ep := $hit($pos)
+		let $next-carry := if ($carry = 0 or $ep < $carry) then $ep else $carry
+		return local:anchor-min($hit, $pos - 1, $next-carry, array:put($out, $pos, $carry))
+	else
+		local:anchor-min($hit, $pos - 1, $carry, array:put($out, $pos, $carry))
+};
+
+declare function local:fitting-gaps($date as xs:date, $existing as element(Accounting)*, $candidates as xs:integer*) as xs:integer* {
+	for $b in $candidates
+	let $pred-date := if ($b = 1) then xs:date('0001-01-01') else xs:date(string($existing[$b - 1]/ValueDate))
+	let $broken-date := xs:date(string($existing[$b]/ValueDate))
+	where $date >= $pred-date and $date <= $broken-date
+	return $b
+};
+
+(: Positiv: vor dieser vorhandenen Zeile einsetzen. -1: ans Ende. 0: nicht einsetzen.
+   Nur wenn das Valuta in der Lücke liegt oder nach der letzten Buchung. :)
+declare function local:gap-slot(
+	$row as element(Accounting),
+	$existing as element(Accounting)*,
+	$broken as xs:integer*,
+	$prev-anchor as xs:integer,
+	$next-anchor as xs:integer
+) as xs:integer {
+	let $n := count($existing)
+	let $date := xs:date(string($row/ValueDate))
+	let $last-date := if ($n = 0) then () else xs:date(string($existing[$n]/ValueDate))
+	let $fit := local:fitting-gaps($date, $existing, $broken)
+	return
+		if ($n = 0) then -1
+		else if (exists($last-date) and $date > $last-date) then -1
+		else if (empty($fit)) then 0
+		else if ($prev-anchor > 0 and $next-anchor > 0) then
+			let $lo := min(($prev-anchor, $next-anchor))
+			let $hi := max(($prev-anchor, $next-anchor))
+			let $between := $fit[. > $lo and . <= $hi]
+			return ($between[1], $fit[1])[1]
+		else $fit[1]
+};
+
+(: Hibiscus zeigt den neuesten Umsatz oben. Erst nach @id sortieren, dann umgekehrt lesen.
+   Der Saldo des neuesten Eintrags ist damit der Ausgangswert. Der Banksaldo bleibt stehen. :)
+declare function local:hibiscus-read-order($rows as element(Accounting)*) as element(Accounting)* {
+	let $by-id :=
+		for $row in $rows
+		order by if ($row/@oid castable as xs:integer) then xs:integer($row/@oid) else 0
+		return $row
+	for $row in reverse($by-id)
+	return $row
+};
+
+(: Im Konto aufsteigend nach @id ablegen, damit die Datumskette vorwärts läuft. :)
+declare function local:hibiscus-store-order($rows as element(Accounting)*) as element(Accounting)* {
+	for $row at $pos in $rows
+	order by
+		if ($row/@oid castable as xs:integer) then xs:integer($row/@oid) else $pos,
+		string($row/ValueDate),
+		$pos
+	return $row
 };
 
 declare function local:kept-line($row as element(Accounting), $reason as xs:string) as element(kept) {
 	<kept reason="{$reason}" id="{string($row/@id)}" valueDate="{string($row/ValueDate)}" amount="{normalize-space(string($row/Amount))}" type="{string($row/Amount/@type)}" recipient="{normalize-space(string($row/Recipient))}"/>
 };
 
-declare function local:pending-line($row as element(Accounting)) as element(pending) {
-	<pending valueDate="{string($row/ValueDate)}" amount="{normalize-space(string($row/Amount))}" type="{string($row/Amount/@type)}" recipient="{normalize-space(string($row/Recipient))}">
+declare function local:pending-line($row as element(Accounting), $slot as xs:integer) as element(pending) {
+	<pending before="{if ($slot lt 0) then 'end' else string($slot)}" valueDate="{string($row/ValueDate)}" amount="{normalize-space(string($row/Amount))}" type="{string($row/Amount/@type)}" recipient="{normalize-space(string($row/Recipient))}">
 		{$row}
 	</pending>
 };
 
-declare function local:hibiscus-decisions($incoming as element(Accounting)*, $existing as element(Accounting)*) as element()* {
-	let $used := distinct-values($existing/@id)
-	let $id-hits := $incoming[@id = $used]
-	let $fresh := $incoming[not(@id = $used)]
-	let $pool := $existing[not(@id = $id-hits/@id)]
-	return (
-		for $row in $id-hits return local:kept-line($row, 'id'),
-		for $row in $fresh
-		group by $key := local:movement-key($row)
-		let $left := count($pool[local:movement-key(.) = $key])
-		return (
-			for $item in subsequence($row, 1, $left) return local:kept-line($item, 'existing'),
-			for $item in subsequence($row, $left + 1) return local:pending-line($item)
+(: Dateireihenfolge bleibt. Eine Zeile kommt nur in eine schon unstimmige Lücke
+   oder hinter die letzte Buchung. Stimmige Schritte behalten ihren Vorgänger. :)
+declare function local:gap-decisions($incoming as element(Accounting)*, $existing as element(Accounting)*, $saldo-init as xs:decimal) as element()* {
+	let $n-in := count($incoming)
+	let $broken := local:broken-steps($existing, $saldo-init)
+	let $ex-ids := array { for $row in $existing return string($row/@id) }
+	let $ex-keys := array { for $row in $existing return local:presence-key($row) }
+	let $in-ids := array { for $row in $incoming return string($row/@id) }
+	let $in-keys := array { for $row in $incoming return local:presence-key($row) }
+	let $hit :=
+		if ($n-in = 0) then map{}
+		else local:match-indexed($in-ids, $in-keys, local:build-index($ex-ids, 1, map{}), local:build-index($ex-keys, 1, map{}), 1, $n-in, map{}, map{})
+	let $zeros := array { for $i in 1 to $n-in return 0 }
+	let $prev := if ($n-in = 0) then array {} else local:anchor-max($hit, 1, $n-in, 0, $zeros)
+	let $next := if ($n-in = 0) then array {} else local:anchor-min($hit, $n-in, 0, $zeros)
+	for $row at $ip in $incoming
+	return
+		if (map:contains($hit, $ip)) then local:kept-line($row, 'existing')
+		else
+			let $slot := local:gap-slot($row, $existing, $broken, $prev($ip), $next($ip))
+			return if ($slot = 0) then () else local:pending-line($row, $slot)
+};
+
+declare function local:write-gap-rows($bank as element(BankAccount), $existing as element(Accounting)*, $plan as element()*) as element(insert)* {
+	let $pending := $plan[self::pending]
+	return
+		if (empty($pending)) then ()
+		else if (empty($bank/Accountings)) then
+			<insert status="fine">{
+				update insert <Accountings saldoInitAmount="0.00">{local:hibiscus-store-order($pending/Accounting)}</Accountings> into $bank
+			}</insert>
+		else (
+			for $slot in distinct-values($pending/@before)
+			let $rows := local:hibiscus-store-order($pending[@before = $slot]/Accounting)
+			where $slot != 'end' and exists($existing[xs:integer($slot)])
+			return
+				let $target := $existing[xs:integer($slot)]
+				return <insert status="fine">{update insert $rows preceding $target}</insert>
+			,
+			let $tail := local:hibiscus-store-order($pending[@before = 'end']/Accounting)
+			where exists($tail)
+			return <insert status="fine">{update insert $tail into $bank/Accountings}</insert>
 		)
-	)
 };
 
 declare function banking:importHibiscus($home-data as xs:string, $tenant as xs:string, $xmlHibiscus as item(), $from as xs:date?, $till as xs:date?, $hibiscusAccount as xs:string?, $bank-account as xs:string?, $doImport as xs:boolean?) as element()? {
@@ -1223,19 +1434,19 @@ declare function banking:importHibiscus($home-data as xs:string, $tenant as xs:s
 		let $currency := string(($shells[@hibiscus-id = $kid]/@currency, 'EUR')[1])
 		let $acc := local:hibiscus-accounting($ums, $currency)
 		where exists($acc)
-		order by $kid, string($acc/ValueDate), local:hibiscus-object-id($ums)
 		return <built konto="{$kid}">{$acc}</built>
-	let $selected-rows := if ($selected) then $built[@konto = $selected/@hibiscus-id]/Accounting else ()
+	let $selected-rows := if ($selected) then local:hibiscus-read-order($built[@konto = $selected/@hibiscus-id]/Accounting) else ()
 	let $with-ids :=
 		if (exists($selected) and exists($bank) and exists($selected-rows)) then
-			local:updateAccountingID(string($bank/BankAccountDetail/IBAN), (), <Accountings saldoInitAmount="0.00">{$selected-rows}</Accountings>)
+			local:assign-import-ids(string($bank/BankAccountDetail/IBAN), $selected-rows)
 		else if (exists($selected-rows)) then
 			<Accountings saldoInitAmount="0.00">{$selected-rows}</Accountings>
 		else
 			<Accountings saldoInitAmount="0.00"/>
 	let $in-range := $with-ids/Accounting[xs:date(ValueDate) >= $start and xs:date(ValueDate) <= $end]
 	let $existing := if ($bank) then $bank/Accountings/Accounting else ()
-	let $plan := if (exists($selected) and exists($bank)) then local:hibiscus-decisions($in-range, $existing) else ()
+	let $saldo-init := if ($bank/Accountings/@saldoInitAmount castable as xs:decimal) then xs:decimal(string($bank/Accountings/@saldoInitAmount)) else xs:decimal(0)
+	let $plan := if (exists($selected) and exists($bank)) then local:gap-decisions($in-range, $existing, $saldo-init) else ()
 	let $new-rows := $plan[self::pending]/Accounting
 	let $raw-selected :=
 		if (empty($selected)) then 0
@@ -1301,10 +1512,11 @@ declare function banking:importHibiscus($home-data as xs:string, $tenant as xs:s
 				ready="{if ($ready and $error-code = '') then 'true' else 'false'}"
 				inserted="{count($plan[self::pending])}"
 				kept="{count($plan[self::kept])}"
+				skipped="{count($in-range) - count($plan)}"
 				total="{count($in-range)}"
 				invalid="{$invalid}"
 				hibiscus-account="{if ($selected) then string($selected/@kto) else ''}"/>
-			<Note>Jamaica-Hibiscus-Daten sind ungenauer als FinTS. Vorhandene Kontobewegungen werden nicht ersetzt, es werden nur fehlende Umsätze ergänzt.</Note>
+			<Note>Jamaica-Hibiscus-Daten sind ungenauer als FinTS. Der Saldo aus Hibiscus bleibt stehen. Gelesen wird nach @id, vom neuesten Eintrag her, damit dieser Saldo der Ausgangswert ist. Ergänzt wird nur in einer Lücke, deren Valuta passt, oder nach der letzten Buchung.</Note>
 			{ if ($error-code != '') then <error code="{$error-code}">{$error-text}</error> else () }
 			<BankAccounts>
 				{
@@ -1321,23 +1533,352 @@ declare function banking:importHibiscus($home-data as xs:string, $tenant as xs:s
 				}
 			</BankAccounts>
 			{ if ($can-write) then <import status="fine"/> else () }
-			{ subsequence($plan[self::kept], 1, 12) }
-			{ subsequence($plan[self::pending], 1, 12) }
-			{
-				if (not($can-write) or empty($new-rows)) then ()
-				else if (empty($bank/Accountings)) then
-					<insert status="fine">{
-						update insert <Accountings saldoInitAmount="0.00">{$new-rows}</Accountings> into $bank
-					}</insert>
-				else
-					for $row in $new-rows
-					order by string($row/ValueDate), string($row/@id)
-					return <insert status="fine">{update insert $row into $bank/Accountings}</insert>
-			}
+			{ $plan[self::pending] }
+			{ if ($can-write) then local:write-gap-rows($bank, $existing, $plan) else () }
 		</HibiscusImport>
 };
 
+declare function local:mt940-text($body as item()*) as xs:string {
+	let $from-request := try { util:binary-to-string(request:get-data(), 'UTF-8') } catch * { '' }
+	let $from-body :=
+		try { util:binary-to-string($body, 'UTF-8') }
+		catch * {
+			try {
+				if (empty($body)) then ''
+				else if ($body instance of element()) then string-join($body//text(), '&#10;')
+				else string($body)
+			} catch * { '' }
+		}
+	let $text :=
+		if (contains($from-request, ':61:') or contains($from-request, ':20:')) then $from-request
+		else if (string-length($from-request) ge string-length($from-body)) then $from-request
+		else $from-body
+	return if (starts-with($text, codepoints-to-string(65279))) then substring($text, 2) else $text
+};
 
+(: Ein Durchgang über die Zeilen. Die frühere Rekursion hat bei jeder Zeile den Rest der Datei kopiert. :)
+declare function local:mt940-fields($lines as xs:string*) as element()* {
+	let $starts :=
+		for $line at $i in $lines
+		where matches($line, '^:[0-9]{2}[A-Z]?:')
+		return $i
+	let $n := count($lines)
+	let $count-starts := count($starts)
+	for $s at $k in $starts
+	let $end := if ($k = $count-starts) then $n else $starts[$k + 1] - 1
+	let $head := $lines[$s]
+	let $tag := replace($head, '^:([0-9]{2}[A-Z]?):.*$', '$1')
+	let $first := substring($head, string-length($tag) + 3)
+	let $more := if ($end le $s) then () else subsequence($lines, $s + 1, $end - $s)
+	return <field name="{$tag}">{string-join(($first, $more), '&#10;')}</field>
+};
+
+declare function local:mt940-opening($text as xs:string) as map(*)? {
+	let $compact := upper-case(replace(normalize-space($text), '\s', ''))
+	return
+		if (not(matches($compact, '^[CD][0-9]{6}[A-Z]{3}[0-9]+(,[0-9]*)?$'))) then ()
+		else
+			let $num := xs:decimal(translate(substring($compact, 11), ',', '.'))
+			return map {
+				'amount': if (substring($compact, 1, 1) = 'D') then -$num else $num,
+				'currency': substring($compact, 8, 3)
+			}
+};
+
+declare function local:find-ibans($text as xs:string) as xs:string* {
+	if (not(matches($text, '[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}'))) then ()
+	else
+		let $iban := replace($text, '^.*?([A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}).*$', '$1')
+		return ($iban, local:find-ibans(substring-after($text, $iban)))
+};
+
+declare function local:mt940-date($yyMMdd as xs:string) as xs:date? {
+	if (not(matches($yyMMdd, '^[0-9]{6}$'))) then ()
+	else
+		let $yy := xs:integer(substring($yyMMdd, 1, 2))
+		let $year := if ($yy ge 70) then 1900 + $yy else 2000 + $yy
+		let $iso := concat(format-number($year, '0000'), '-', substring($yyMMdd, 3, 2), '-', substring($yyMMdd, 5, 2))
+		return if ($iso castable as xs:date) then xs:date($iso) else ()
+};
+
+declare function local:mt940-entry-date($value as xs:date, $mmdd as xs:string) as xs:date {
+	if (not(matches($mmdd, '^[0-9]{4}$'))) then $value
+	else
+		let $month := xs:integer(substring($mmdd, 1, 2))
+		let $day := xs:integer(substring($mmdd, 3, 2))
+		let $vy := year-from-date($value)
+		let $vm := month-from-date($value)
+		let $year := if ($month - $vm > 6) then $vy - 1 else if ($vm - $month > 6) then $vy + 1 else $vy
+		let $iso := concat(format-number($year, '0000'), '-', format-number($month, '00'), '-', format-number($day, '00'))
+		return if ($iso castable as xs:date) then xs:date($iso) else $value
+};
+
+declare function local:mt940-61($text as xs:string) as map(*)? {
+	let $compact := replace(normalize-space($text), '\s', '')
+	return
+		if (not(matches($compact, '^[0-9]{6}'))) then ()
+		else
+			let $value := local:mt940-date(substring($compact, 1, 6))
+			let $rest0 := substring($compact, 7)
+			let $entry := if (matches($rest0, '^[0-9]{4}(RC|RD|C|D)')) then substring($rest0, 1, 4) else ''
+			let $rest1 := if ($entry = '') then $rest0 else substring($rest0, 5)
+			let $mark := if (starts-with($rest1, 'RC') or starts-with($rest1, 'RD')) then substring($rest1, 1, 2) else substring($rest1, 1, 1)
+			let $rest2 := substring($rest1, string-length($mark) + 1)
+			let $rest3 := if (matches($rest2, '^[A-Z][0-9]')) then substring($rest2, 2) else $rest2
+			let $amount-txt := replace($rest3, '^([0-9]+(?:,[0-9]*)?).*$', '$1')
+			let $num := local:hibiscus-decimal($amount-txt)
+			let $tail := substring($rest3, string-length($amount-txt) + 1)
+			let $ref := if (matches($tail, '^N[A-Z0-9]{3}')) then substring($tail, 5) else $tail
+			let $customer := substring-before(concat($ref, '//'), '//')
+			return
+				if (empty($value) or empty($num) or not($mark = ('C', 'D', 'RC', 'RD'))) then ()
+				else map {
+					'value': $value,
+					'booking': local:mt940-entry-date($value, $entry),
+					'amount': if ($mark = ('D', 'RD')) then -$num else $num,
+					'customer': if ($customer = '' or upper-case($customer) = 'NONREF') then '' else $customer
+				}
+};
+
+declare function local:mt940-qfield($text as xs:string, $code as xs:string) as xs:string {
+	let $flat := replace($text, '\s*\?\s*', '?')
+	let $mark := concat('?', $code)
+	return
+		if (not(contains($flat, $mark))) then ''
+		else normalize-space(substring-before(concat(substring-after($flat, $mark), '?'), '?'))
+};
+
+declare function local:mt940-ref($value as xs:string, $drop as xs:string) as xs:string {
+	let $clean := normalize-space($value)
+	return if ($clean = '' or upper-case($clean) = $drop) then '' else $clean
+};
+
+(: SVWZ+ ist der Verwendungszweck. EREF+, KREF+ und die übrigen Kennungen stehen daneben und gehören nicht in denselben Text. :)
+declare function local:mt940-sepa($text as xs:string) as map(*) {
+	let $nl := codepoints-to-string(10)
+	let $marked := replace($text, '(^|\s)((ABWA|CHGS|CRED|CREF|EREF|KREF|MREF|OAMT|SVWZ)\+)', concat('$1', $nl, '$2'))
+	let $lines :=
+		for $line in tokenize($marked, '\r\n|\n|\r')
+		let $item := normalize-space($line)
+		where $item != ''
+		return $item
+	let $svwz-at := (for $line at $i in $lines where starts-with($line, 'SVWZ+') return $i)[1]
+	let $payment-lines :=
+		if ($svwz-at) then
+			for $line at $i in $lines
+			where $i ge $svwz-at and not(local:sepa-tag($line) and not(starts-with($line, 'SVWZ+')))
+			return if (starts-with($line, 'SVWZ+')) then normalize-space(substring($line, 6)) else $line
+		else
+			$lines[not(local:sepa-tag(.))]
+	let $kref := local:mt940-ref(local:sepa-value($lines, 'KREF'), 'NONREF')
+	let $cref := local:mt940-ref(local:sepa-value($lines, 'CREF'), 'NONREF')
+	return map {
+		'payment': normalize-space(string-join($payment-lines, ' ')),
+		'svwz': exists($svwz-at),
+		'customer': if ($kref != '') then $kref else $cref,
+		'customer-type': if ($kref != '') then 'KREF' else if ($cref != '') then 'CREF' else '',
+		'end-to-end': local:mt940-ref(local:sepa-value($lines, 'EREF'), 'NOTPROVIDED'),
+		'mandate': normalize-space(local:sepa-value($lines, 'MREF')),
+		'creditor': normalize-space(local:sepa-value($lines, 'CRED')),
+		'abwa': normalize-space(local:sepa-value($lines, 'ABWA')),
+		'charges': normalize-space(local:sepa-value($lines, 'CHGS')),
+		'original': normalize-space(local:sepa-value($lines, 'OAMT'))
+	}
+};
+
+declare function local:mt940-account-fits($tag25 as xs:string, $bank as element(BankAccount)?) as xs:boolean {
+	if (empty($bank)) then true()
+	else
+		let $raw := upper-case(replace($tag25, '\s', ''))
+		let $iban := upper-case(replace(string($bank/BankAccountDetail/IBAN), '\s', ''))
+		let $kto := string($bank/@kto)
+		let $ktnr := normalize-space(string($bank/BankAccountDetail/KTNR))
+		let $blz := normalize-space(string($bank/BankAccountDetail/BLZ))
+		return
+			($iban != '' and contains($raw, $iban))
+			or ($kto != '' and contains($raw, $kto))
+			or ($ktnr != '' and contains($raw, $ktnr))
+			or ($blz != '' and $ktnr != '' and contains($raw, $blz) and contains($raw, $ktnr))
+};
+
+declare function local:mt940-accounting($field61 as xs:string, $field86 as xs:string, $saldo-before as xs:decimal, $currency as xs:string, $own-iban as xs:string) as element(Accounting)? {
+	let $parsed := local:mt940-61($field61)
+	return
+		if (empty($parsed)) then ()
+		else
+			let $amount := $parsed('amount')
+			let $saldo := $saldo-before + $amount
+			let $gvc := if (matches(normalize-space($field86), '^[0-9]{3}')) then substring(normalize-space($field86), 1, 3) else ''
+			let $ibans := local:find-ibans(upper-case(replace($field86, '\s', '')))
+			let $iban := ($ibans[not(. = $own-iban)])[1]
+			let $name := normalize-space(string-join((local:mt940-qfield($field86, '32'), local:mt940-qfield($field86, '33')), ' '))
+			let $purpose := normalize-space(string-join(
+				for $code in ('20', '21', '22', '23', '24', '25', '26', '27', '28', '29')
+				return local:mt940-qfield($field86, $code)
+			, ' '))
+			let $raw := if ($purpose != '') then $purpose else normalize-space(replace($field86, '\?[0-9]{2}', ' '))
+			let $sepa := local:mt940-sepa($raw)
+			let $from-61 := string($parsed('customer'))
+			let $customer := if ($from-61 != '') then $from-61 else string($sepa('customer'))
+			let $customer-type := if ($from-61 != '') then '' else string($sepa('customer-type'))
+			let $payment := string($sepa('payment'))
+			let $unit := if (matches($currency, '^[A-Z]{3}$')) then $currency else 'EUR'
+			return
+				<Accounting origin="MT940" saldoAmount="{format-number($saldo, '0.00')}" saldoTimestamp="{concat(format-date($parsed('booking'), '[Y0000]-[M00]-[D00]'), 'T00:00:00')}" isStorno="false">
+					{ if (matches($gvc, '^1[0-9]{2}$')) then attribute isSepa { 'true' } else () }
+					<SalesType key="{$gvc}">{local:gv-label($gvc, '')}</SalesType>
+					<BookingDate>{format-date($parsed('booking'), '[Y0000]-[M00]-[D00]')}</BookingDate>
+					<ValueDate>{format-date($parsed('value'), '[Y0000]-[M00]-[D00]')}</ValueDate>
+					{ if (string($sepa('end-to-end')) != '') then <EndToEndRef>{string($sepa('end-to-end'))}</EndToEndRef> else () }
+					{ if ($customer != '') then <CustomerRef>{if ($customer-type != '') then attribute type {$customer-type} else ()}{$customer}</CustomerRef> else () }
+					{ if (string($sepa('mandate')) != '') then <MandantRef>{string($sepa('mandate'))}</MandantRef> else () }
+					{ if (string($sepa('creditor')) != '') then <CreditorID>{string($sepa('creditor'))}</CreditorID> else () }
+					{ if (string($sepa('original')) != '') then <OriginalAmount>{string($sepa('original'))}</OriginalAmount> else () }
+					{ if (string($sepa('charges')) != '') then <ExternalCosts>{string($sepa('charges'))}</ExternalCosts> else () }
+					<Amount type="{if ($amount lt 0) then 'DEBIT' else 'CREDIT'}">{format-number($amount, '0.00')}</Amount>
+					<CurrencyUnit>{$unit}</CurrencyUnit>
+					{ if (string($sepa('abwa')) != '') then <DivergentRecepient type="ABWA">{string($sepa('abwa'))}</DivergentRecepient> else () }
+					{ if ($name != '') then <Recipient>{$name}</Recipient> else () }
+					{ if ($iban != '') then <IBAN>{$iban}</IBAN> else () }
+					{ if ($payment != '') then <PaymentDetail>{if ($sepa('svwz') = true()) then attribute type { 'SVWZ' } else ()}{$payment}</PaymentDetail> else () }
+				</Accounting>
+};
+
+declare function local:mt940-blank($bank as element(BankAccount)?) as map(*) {
+	map {
+		'rows': array {},
+		'invalid': 0,
+		'foreign': false(),
+		'saldo': (),
+		'currency': 'EUR',
+		'own': upper-case(replace(string($bank/BankAccountDetail/IBAN), '\s', '')),
+		'accept': true(),
+		'pending': '',
+		'purpose': '',
+		'bank': $bank
+	}
+};
+
+declare function local:mt940-put($state as map(*), $entries as map(*)) as map(*) {
+	map:merge(($entries, $state), map { 'duplicates': 'use-first' })
+};
+
+declare function local:mt940-flush($state as map(*)) as map(*) {
+	if (string($state('pending')) = '') then $state
+	else if (not($state('accept') = true())) then map:put($state, 'pending', '')
+	else if (empty($state('saldo'))) then local:mt940-put($state, map { 'pending': '', 'invalid': xs:integer($state('invalid')) + 1 })
+	else
+		let $acc := local:mt940-accounting(string($state('pending')), string($state('purpose')), xs:decimal($state('saldo')), string($state('currency')), string($state('own')))
+		return
+			if (empty($acc)) then local:mt940-put($state, map { 'pending': '', 'invalid': xs:integer($state('invalid')) + 1 })
+			else local:mt940-put($state, map {
+				'rows': array:append(if ($state('rows') instance of array(*)) then $state('rows') else array {}, $acc),
+				'saldo': xs:decimal(string($acc/@saldoAmount)),
+				'pending': '',
+				'purpose': ''
+			})
+};
+
+declare function local:mt940-step($state as map(*), $field as element()) as map(*) {
+	let $name := string($field/@name)
+	let $text := string($field)
+	return
+		if ($name = ('60F', '60M')) then
+			let $flushed := local:mt940-flush($state)
+			let $open := local:mt940-opening($text)
+			return
+				if (empty($open)) then $flushed
+				else local:mt940-put($flushed, map { 'saldo': $open('amount'), 'currency': string($open('currency')) })
+		else if ($name = '25') then
+			let $flushed := local:mt940-flush($state)
+			let $fits := local:mt940-account-fits($text, $flushed('bank'))
+			let $own := local:find-ibans(upper-case(replace($text, '\s', '')))[1]
+			return local:mt940-put($flushed, map {
+				'accept': $fits,
+				'foreign': $flushed('foreign') = true() or not($fits),
+				'own': if ($own) then $own else string($flushed('own'))
+			})
+		else if ($name = '61') then
+			let $flushed := local:mt940-flush($state)
+			return local:mt940-put($flushed, map { 'pending': $text, 'purpose': '' })
+		else if ($name = '86') then
+			local:mt940-flush(map:put($state, 'purpose', $text))
+		else if ($name = ('62F', '62M')) then
+			local:mt940-flush($state)
+		else $state
+};
+
+declare function local:mt940-walk($fields as element()*, $state as map(*)) as map(*) {
+	local:mt940-flush(fold-left($fields, $state, local:mt940-step#2))
+};
+
+declare function banking:importMt940($home-data as xs:string, $tenant as xs:string, $body as item(), $from as xs:date?, $till as xs:date?, $bank-account as xs:string?, $doImport as xs:boolean?) as element(Mt940Import) {
+	let $start := if ($from castable as xs:date) then xs:date($from) else xs:date('2000-01-01')
+	let $end := if ($till castable as xs:date) then xs:date($till) else current-date()
+	let $text := local:mt940-text($body)
+	let $fields := local:mt940-fields(tokenize($text, '\r\n|\n|\r'))
+	let $year := format-date($end, '[Y0000]')
+	let $bank :=
+		if (normalize-space(string($bank-account)) = '') then ()
+		else (collection($home-data || '/' || $tenant || '/' || $year)/BankAccount[@kto = $bank-account])[1]
+	let $parsed := local:mt940-walk($fields, local:mt940-blank($bank))
+	let $rows := if ($parsed('rows') instance of array(*)) then $parsed('rows')?* else ()
+	let $with-ids :=
+		if (exists($bank) and exists($rows)) then
+			local:assign-import-ids(string($bank/BankAccountDetail/IBAN), $rows)
+		else
+			<Accountings saldoInitAmount="0.00">{$rows}</Accountings>
+	let $in-range := $with-ids/Accounting[xs:date(ValueDate) >= $start and xs:date(ValueDate) <= $end]
+	let $existing := if ($bank) then $bank/Accountings/Accounting else ()
+	let $saldo-init := if ($bank/Accountings/@saldoInitAmount castable as xs:decimal) then xs:decimal(string($bank/Accountings/@saldoInitAmount)) else xs:decimal(0)
+	let $plan := if (exists($bank)) then local:gap-decisions($in-range, $existing, $saldo-init) else ()
+	let $new-rows := $plan[self::pending]/Accounting
+	let $has-61 := exists($fields[@name = '61'])
+	let $bank-missing := normalize-space(string($bank-account)) != '' and empty($bank)
+	let $ready := exists($bank)
+	let $schema := doc('/db/apps/docman/resources/Bank.xsd')
+	let $check := <Accountings saldoInitAmount="0.00">{$new-rows}</Accountings>
+	let $schema-ok := empty($new-rows) or (exists($schema) and validation:jaxv($check, $schema))
+	let $schema-report := if ($schema-ok or empty($new-rows)) then () else validation:jaxv-report($check, $schema)
+	let $error-code :=
+		if (not($has-61)) then 'FORMAT'
+		else if ($start gt $end) then 'PERIOD'
+		else if ($bank-missing) then 'NO_BANK'
+		else if (empty($rows) and $parsed('foreign') = true()) then 'MT940_ACCOUNT'
+		else if (empty($rows)) then 'FORMAT'
+		else if (not($schema-ok)) then 'SCHEMA'
+		else ''
+	let $error-text :=
+		if ($error-code = 'FORMAT' and not($has-61)) then 'Die Datei enthält keinen MT940-Kontoauszug.'
+		else if ($error-code = 'FORMAT') then 'Der MT940-Auszug enthält keinen verwertbaren Anfangssaldo (:60F:).'
+		else if ($error-code = 'PERIOD') then 'Der Zeitraum ist ungültig.'
+		else if ($error-code = 'NO_BANK') then concat('Kein Bankkonto ', $bank-account, ' im Jahr ', $year, '.')
+		else if ($error-code = 'MT940_ACCOUNT') then 'Keiner der MT940-Auszüge gehört zu diesem Konto.'
+		else if ($error-code = 'SCHEMA') then normalize-space(string($schema-report))
+		else ''
+	let $can-write := $doImport = true() and $ready and $error-code = ''
+	return
+		<Mt940Import>
+			<Parameter>
+				<From>{format-date($start, '[Y0000]-[M00]-[D00]')}</From>
+				<Till>{format-date($end, '[Y0000]-[M00]-[D00]')}</Till>
+				<BankAccount>{$bank-account}</BankAccount>
+				<Import>{if ($doImport = true()) then 'yes' else 'no'}</Import>
+			</Parameter>
+			<Summary
+				ready="{if ($ready and $error-code = '') then 'true' else 'false'}"
+				inserted="{count($plan[self::pending])}"
+				kept="{count($plan[self::kept])}"
+				skipped="{count($in-range) - count($plan)}"
+				total="{count($in-range)}"
+				invalid="{xs:integer($parsed('invalid'))}"/>
+			<Note>MT940 ergänzt nur fehlende Umsätze, deren Valuta in einer schon unstimmigen Lücke liegt oder die nach der letzten Buchung liegen. Der Saldo aus der Datei bleibt stehen. Vorhandene Buchungen bleiben unverändert.</Note>
+			{ if ($error-code != '') then <error code="{$error-code}">{$error-text}</error> else () }
+			{ if ($can-write) then <import status="fine"/> else () }
+			{ $plan[self::pending] }
+			{ if ($can-write and exists($bank)) then local:write-gap-rows($bank, $existing, $plan) else () }
+		</Mt940Import>
+};
 
 declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank-account as xs:string, $year as xs:integer, $from as xs:date?, $till as xs:date?, $doImport as xs:boolean?) {
 	banking:updateViaFinTS($home-data, $tenant, $bank-account, $year, $from, $till, $doImport, 'interactive')
@@ -1370,7 +1911,7 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 		else if (normalize-space($customer-id) != '') then $customer-id
 		else $bank-account
 	let $account-key := $account-key-id || '_' || $bank-account
-	let $passport := banking:passport-path($bank, $account-key)
+	let $passport := banking:persist-passport-url($bank, banking:passport-path($bank, $account-key))
 	let $secret := banking:passport-secret($bank)
 	let $mode-eff := if ($mode = 'auto') then 'auto' else 'interactive'
 	(: Java signatures need typed atoms; as-string is only for text fields / return values. :)
@@ -1381,8 +1922,8 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 	let $ktnr := banking:fints-account-number($bank)
 	let $auth-type := xs:integer(banking:as-string($online/Auth/@type))
 	let $pin := banking:as-string($online/Auth/PIN)
-	let $message-in-url := banking:as-string($online/MessageIn/@url)
-	let $message-out-url := banking:as-string($online/MessageOut/@url)
+	let $message-in-url := banking:message-endpoint($online/MessageIn/@url, $tenant, $bank-account, 'send')
+	let $message-out-url := banking:message-endpoint($online/MessageOut/@url, $tenant, $bank-account, 'receive')
 
 	return
 		if (not($detail)) then
@@ -1875,7 +2416,7 @@ declare function banking:transferViaFinTS ($home-data as xs:string, $tenant as x
 		else if (normalize-space($bank-user-id) != '') then $bank-user-id
 		else $bank-account-id
 	let $account-key := $account-key-id || '_' || $bank-account-id
-	let $passport := banking:passport-path($bank-account, $account-key-id)
+	let $passport := banking:persist-passport-url($bank-account, banking:passport-path($bank-account, $account-key-id))
 	let $secret := banking:passport-secret($bank-account)
 	let $authHeader := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
 	let $blz-raw := banking:as-string($detail/BLZ)
@@ -1891,8 +2432,8 @@ declare function banking:transferViaFinTS ($home-data as xs:string, $tenant as x
 		$secret,
 		if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type)) else 901,
 		banking:as-string($online/Auth/PIN),
-		banking:as-string($online/MessageIn/@url),
-		banking:as-string($online/MessageOut/@url),
+		banking:message-endpoint($online/MessageIn/@url, $tenant, $bank-account-id, 'send'),
+		banking:message-endpoint($online/MessageOut/@url, $tenant, $bank-account-id, 'receive'),
 		$authHeader,
 		$passport,
 		"interactive"
@@ -1951,7 +2492,7 @@ declare function banking:directDebitViaFinTS (
 		else if (normalize-space($bank-user-id) != '') then $bank-user-id
 		else $bank-account-id
 	let $account-key := $account-key-id || '_' || $bank-account-id
-	let $passport := banking:passport-path($bank-account, $account-key-id)
+	let $passport := banking:persist-passport-url($bank-account, banking:passport-path($bank-account, $account-key-id))
 	let $secret := banking:passport-secret($bank-account)
 	let $authHeader := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
 	let $blz-raw := banking:as-string($detail/BLZ)
@@ -1967,8 +2508,8 @@ declare function banking:directDebitViaFinTS (
 		$secret,
 		if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type)) else 901,
 		banking:as-string($online/Auth/PIN),
-		banking:as-string($online/MessageIn/@url),
-		banking:as-string($online/MessageOut/@url),
+		banking:message-endpoint($online/MessageIn/@url, $tenant, $bank-account-id, 'send'),
+		banking:message-endpoint($online/MessageOut/@url, $tenant, $bank-account-id, 'receive'),
 		$authHeader,
 		$passport,
 		"interactive"
@@ -2018,7 +2559,7 @@ declare function banking:internalTransferViaFinTS (
 		else if (normalize-space($bank-user-id) != '') then $bank-user-id
 		else $source-kto
 	let $account-key := $account-key-id || '_' || $source-kto
-	let $passport := banking:passport-path($source, $account-key-id)
+	let $passport := banking:persist-passport-url($source, banking:passport-path($source, $account-key-id))
 	let $secret := banking:passport-secret($source)
 	let $authHeader := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
 	let $blz-raw := banking:as-string($detail/BLZ)
@@ -2034,8 +2575,8 @@ declare function banking:internalTransferViaFinTS (
 		$secret,
 		if (normalize-space(string($online/Auth/@type)) castable as xs:integer) then xs:integer(string($online/Auth/@type)) else 901,
 		banking:as-string($online/Auth/PIN),
-		banking:as-string($online/MessageIn/@url),
-		banking:as-string($online/MessageOut/@url),
+		banking:message-endpoint($online/MessageIn/@url, $tenant, $source-kto, 'send'),
+		banking:message-endpoint($online/MessageOut/@url, $tenant, $source-kto, 'receive'),
 		$authHeader,
 		$passport,
 		"interactive"
@@ -2120,6 +2661,32 @@ declare function banking:createPeriodicPayments ($home-data as xs:string, $tenan
 		</PeriodicPayments>
 	}
 	</result>
+};
+
+(: Dieselbe Tageszählung wie local:updateAccountingID, aber ein Durchlauf.
+   Nur für den Hibiscus- und MT940-Import. FinTS bleibt bei updateAccountingID. :)
+declare function local:day-counter-map($rows as array(*), $pos as xs:integer, $n as xs:integer, $counts as map(xs:string, xs:integer), $out as map(xs:integer, xs:integer)) as map(xs:integer, xs:integer) {
+	if ($pos > $n) then $out
+	else
+		let $date := string($rows($pos)/ValueDate)
+		let $dc := (if (map:contains($counts, $date)) then $counts($date) else 0) + 1
+		return local:day-counter-map($rows, $pos + 1, $n, map:put($counts, $date, $dc), map:put($out, $pos, $dc))
+};
+
+declare function local:assign-import-ids($bank-iban as xs:string?, $rows as element(Accounting)*) as element(Accountings) {
+	let $list := array { $rows }
+	let $n := array:size($list)
+	let $counters := if ($n = 0) then map{} else local:day-counter-map($list, 1, $n, map{}, map{})
+	return
+		<Accountings saldoInitAmount="0.00">{
+			for $pos in 1 to $n
+			let $row := $list($pos)
+			return element Accounting {
+				$row/@*[name() != 'id'],
+				attribute id { local:createAccountingID($bank-iban, $row, $counters($pos)) },
+				$row/node()
+			}
+		}</Accountings>
 };
 
 (: 

@@ -10,15 +10,13 @@ module namespace hbci-setup = "http://bintellix.com/docman/hbci-setup";
 declare namespace file = "http://exist-db.org/xquery/file";
 declare namespace expath = "http://expath.org/ns/pkg";
 
-import module namespace apputil = "http://exist-db.org/xquery/apps" at "/db/apps/packageservice/modules/apputil.xql";
-
 declare variable $hbci-setup:pkg as xs:string := "http://exist-db.org/library/hbci4java";
 declare variable $hbci-setup:col as xs:string := "/db/apps/docman/initialize";
 
-(: SemVer-ish sort key from hbci4java-1.2.3.xar :)
+(: SemVer-ish sort key from hbci4java-1.2.3.xar. Nicht numerische Namen werfen nicht. :)
 declare function hbci-setup:version-key($name as xs:string) as xs:string {
 	let $raw := replace($name, "^hbci4java-(.+)\.xar$", "$1")
-	let $parts := tokenize($raw, "[^0-9]+")[.]
+	let $parts := tokenize($raw, "[^0-9]+")[normalize-space(.) castable as xs:integer]
 	return string-join(
 		for $p in $parts
 		return format-number(xs:integer($p), "00000"),
@@ -27,34 +25,63 @@ declare function hbci-setup:version-key($name as xs:string) as xs:string {
 };
 
 declare function hbci-setup:latest-xar() as xs:string? {
-	let $names :=
-		for $name in xmldb:get-child-resources($hbci-setup:col)
-		where matches($name, "^hbci4java-.+\.xar$")
-		order by hbci-setup:version-key($name) descending
-		return $name
-	return $names[1]
+	try {
+		if (not(xmldb:collection-available($hbci-setup:col))) then
+			()
+		else
+			(
+				for $name in xmldb:get-child-resources($hbci-setup:col)
+				where matches($name, "^hbci4java-.+\.xar$")
+				order by hbci-setup:version-key($name) descending
+				return $name
+			)[1]
+	} catch * {
+		()
+	}
 };
 
+declare function hbci-setup:package-name($pkg as element()) as xs:string {
+	normalize-space(string((
+		$pkg/@name,
+		$pkg/@url,
+		$pkg/*[local-name() = "name"],
+		$pkg/*[local-name() = "target"]
+	)[1]))
+};
+
+(: Kopie im Speicher. repo:list()-Knoten darf RESTXQ nicht roh serialisieren. :)
 declare function hbci-setup:installed() as element()* {
 	try {
-		apputil:is-installed($hbci-setup:pkg, ())
+		let $listed := repo:list()
+		let $nodes := if ($listed instance of element(packages) or exists($listed/element())) then $listed/element() else $listed[self::element()]
+		for $pkg in $nodes
+		let $name := hbci-setup:package-name($pkg)
+		where $name = $hbci-setup:pkg
+		return
+			<package
+				name="{$name}"
+				version="{normalize-space(string(($pkg/@version, $pkg/*[local-name() = 'version'])[1]))}"/>
 	} catch * {
 		()
 	}
 };
 
 declare function hbci-setup:status() as element(HbciModule) {
-	let $xar := hbci-setup:latest-xar()
-	let $inst := hbci-setup:installed()
-	let $ok := exists($inst[@name = $hbci-setup:pkg])
-	return
-		<HbciModule
-			package="{$hbci-setup:pkg}"
-			installed="{$ok}"
-			latest-xar="{($xar, '')[1]}"
-			xar-path="{if ($xar) then $hbci-setup:col || '/' || $xar else ''}">
-			{$inst}
-		</HbciModule>
+	try {
+		let $xar := hbci-setup:latest-xar()
+		let $inst := hbci-setup:installed()
+		let $ok := exists($inst)
+		return
+			<HbciModule
+				package="{$hbci-setup:pkg}"
+				installed="{$ok}"
+				latest-xar="{($xar, '')[1]}"
+				xar-path="{if ($xar) then $hbci-setup:col || '/' || $xar else ''}">
+				{$inst}
+			</HbciModule>
+	} catch * {
+		<HbciModule package="{$hbci-setup:pkg}" installed="false" latest-xar="" xar-path="" error="{substring($err:description, 1, 300)}"/>
+	}
 };
 
 declare function hbci-setup:reset-passports() as element()* {

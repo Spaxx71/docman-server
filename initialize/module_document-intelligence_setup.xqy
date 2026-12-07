@@ -92,6 +92,9 @@ declare function di-setup:job-scheduled() as xs:boolean {
 declare function di-setup:apply-setuid($root as xs:string) as element()* {
 	let $job-uri := $root || "/modules/functions/document_intelligence_process.xqy"
 	let $check-uri := $root || "/modules/functions/document_intelligence_check.xqy"
+	let $reset-uri := $root || "/modules/functions/document_intelligence_reset.xqy"
+	let $queue-uri := $root || "/modules/functions/document_intelligence_queue.xqy"
+	let $restart-uri := $root || "/modules/functions/document_intelligence_restart.xqy"
 	let $mod-uri := $root || "/modules/module_document-intelligence.xqm"
 	let $functions-col := $root || "/modules/functions"
 	let $setup-uri := $root || "/initialize/module_document-intelligence_setup.xqy"
@@ -103,6 +106,9 @@ declare function di-setup:apply-setuid($root as xs:string) as element()* {
 					xs:anyURI($mod-uri),
 					xs:anyURI($job-uri),
 					xs:anyURI($check-uri),
+					xs:anyURI($reset-uri),
+					xs:anyURI($queue-uri),
+					xs:anyURI($restart-uri),
 					xs:anyURI($setup-uri)
 				)
 				return (

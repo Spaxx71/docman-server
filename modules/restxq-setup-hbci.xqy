@@ -13,9 +13,9 @@ declare namespace rest="http://exquery.org/ns/restxq";
 declare namespace output="http://www.w3.org/2010/xslt-xquery-serialization";
 declare namespace http="http://expath.org/ns/http-client";
 
-declare function local:require-dba() as empty-sequence() {
-	if (user:isDba()) then ()
-	else fn:error(QName("http://www.w3.org/2005/xqt-errors", "FOER0000"), "DBA required")
+declare function local:require-dba($credentials as xs:string*) as empty-sequence() {
+	if (user:isDba-user(user:username-from($credentials))) then ()
+	else fn:error(QName("http://www.w3.org/2005/xqt-errors", "FOER0000"), "Forbidden")
 };
 
 declare function local:ok($body as item()*) {
@@ -30,10 +30,11 @@ declare function local:ok($body as item()*) {
 
 declare function local:error-response($code as xs:string, $description as xs:string) {
 	let $local := if (contains($code, ":")) then substring-after($code, ":") else $code
+	let $status := if ($local = "Forbidden" or $description = "Forbidden") then "403" else if ($local = "NotFound") then "404" else "400"
 	return
 	(
 		<rest:response>
-			<http:response status="{if ($local = "Forbidden") then "403" else if ($local = "NotFound") then "404" else "400"}" message="{$description}"/>
+			<http:response status="{$status}" message="{$description}"/>
 		</rest:response>
 		,
 		<error code="{$code}">{$description}</error>
@@ -43,11 +44,14 @@ declare function local:error-response($code as xs:string, $description as xs:str
 declare
 	%rest:GET
 	%rest:path("/docman/xml/setup/hbci/module")
+	%rest:header-param("Authorization", "{$authorization}", "")
+	%rest:header-param("X-Docman-Token", "{$docman-token}", "")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
 	%output:media-type("text/xml")
 	%output:method("xml")
-function dmsetuphbci:statusXML() {
+function dmsetuphbci:statusXML($authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
 	try {
-		local:require-dba(),
+		local:require-dba(($authorization, $docman-token, $docman-bearer)),
 		local:ok(hbci-setup:status())
 	} catch * {
 		local:error-response(string($err:code), string($err:description))
@@ -57,21 +61,27 @@ function dmsetuphbci:statusXML() {
 declare
 	%rest:GET
 	%rest:path("/docman/json/setup/hbci/module")
+	%rest:header-param("Authorization", "{$authorization}", "")
+	%rest:header-param("X-Docman-Token", "{$docman-token}", "")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
 	%output:media-type("application/json")
 	%output:method("json")
-function dmsetuphbci:statusJSON() {
-	dmsetuphbci:statusXML()
+function dmsetuphbci:statusJSON($authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	dmsetuphbci:statusXML($authorization, $docman-token, $docman-bearer)
 };
 
 declare
 	%rest:POST
 	%rest:path("/docman/xml/setup/hbci/module")
 	%rest:query-param("resetPassports", "{$resetPassports}", "false")
+	%rest:header-param("Authorization", "{$authorization}", "")
+	%rest:header-param("X-Docman-Token", "{$docman-token}", "")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
 	%output:media-type("text/xml")
 	%output:method("xml")
-function dmsetuphbci:installXML($resetPassports as xs:string*) {
+function dmsetuphbci:installXML($resetPassports as xs:string*, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
 	try {
-		local:require-dba(),
+		local:require-dba(($authorization, $docman-token, $docman-bearer)),
 		local:ok(hbci-setup:install(($resetPassports[1], "false")[1] = "true"))
 	} catch * {
 		local:error-response(string($err:code), string($err:description))
@@ -82,20 +92,26 @@ declare
 	%rest:POST
 	%rest:path("/docman/json/setup/hbci/module")
 	%rest:query-param("resetPassports", "{$resetPassports}", "false")
+	%rest:header-param("Authorization", "{$authorization}", "")
+	%rest:header-param("X-Docman-Token", "{$docman-token}", "")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
 	%output:media-type("application/json")
 	%output:method("json")
-function dmsetuphbci:installJSON($resetPassports as xs:string*) {
-	dmsetuphbci:installXML($resetPassports)
+function dmsetuphbci:installJSON($resetPassports as xs:string*, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	dmsetuphbci:installXML($resetPassports, $authorization, $docman-token, $docman-bearer)
 };
 
 declare
 	%rest:DELETE
 	%rest:path("/docman/xml/setup/hbci/module")
+	%rest:header-param("Authorization", "{$authorization}", "")
+	%rest:header-param("X-Docman-Token", "{$docman-token}", "")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
 	%output:media-type("text/xml")
 	%output:method("xml")
-function dmsetuphbci:uninstallXML() {
+function dmsetuphbci:uninstallXML($authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
 	try {
-		local:require-dba(),
+		local:require-dba(($authorization, $docman-token, $docman-bearer)),
 		local:ok(hbci-setup:uninstall())
 	} catch * {
 		local:error-response(string($err:code), string($err:description))
@@ -105,8 +121,11 @@ function dmsetuphbci:uninstallXML() {
 declare
 	%rest:DELETE
 	%rest:path("/docman/json/setup/hbci/module")
+	%rest:header-param("Authorization", "{$authorization}", "")
+	%rest:header-param("X-Docman-Token", "{$docman-token}", "")
+	%rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
 	%output:media-type("application/json")
 	%output:method("json")
-function dmsetuphbci:uninstallJSON() {
-	dmsetuphbci:uninstallXML()
+function dmsetuphbci:uninstallJSON($authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	dmsetuphbci:uninstallXML($authorization, $docman-token, $docman-bearer)
 };

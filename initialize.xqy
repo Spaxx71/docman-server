@@ -17,24 +17,116 @@ declare namespace file = "http://exist-db.org/xquery/file";
 import module namespace repair="http://exist-db.org/xquery/repo/repair"
 	at "resource:org/exist/xquery/modules/expathrepo/repair.xql";
 
+declare option exist:timeout "600000";
+
 declare function local:list-collections($Collection as xs:string) as xs:string* {
-	(: get-child-collections wirft "Failed to retrieve child collections",
-	   sobald eine Collection rwx------ einem anderen User gehört (token-store). :)
+	(: Diese Bäume nur als Collection merken, nicht betreten.
+	   data: Mandanten. token-store: get-child-collections wirft bei rwx------.
+	   intelligence: .venv, Rechte nur lesend und pauschal. webapp: React-Build, Rechte pauschal. :)
 	try {
 		for $child in xmldb:get-child-collections($Collection)
 		let $childCollection := concat($Collection, '/', $child)
 		return
 			try {
-				if (xmldb:collection-available($childCollection)) then
-					(local:list-collections($childCollection), $childCollection)
-				else
+				if (not(xmldb:collection-available($childCollection))) then
 					"Error: Collection " || $childCollection || " is listed but does not exist."
+				else if ($child = ('data', 'token-store', 'intelligence', 'webapp', '_webapp')) then
+					$childCollection
+				else
+					(local:list-collections($childCollection), $childCollection)
 			} catch * {
 				"Error: " || $err:description || " (" || $childCollection || ")"
 			}
 	} catch * {
 		"Error: " || $err:description || " (" || $Collection || ")"
 	}
+};
+
+(: WebApp ohne Rechte-Vergleich überschreiben. Ein Modus für den ganzen Baum. :)
+declare function local:overwrite-tree(
+	$path as xs:string,
+	$col-mode as xs:string,
+	$file-mode as xs:string,
+	$owner as xs:string,
+	$group as xs:string
+) as element(Overwrite) {
+	if (not(xmldb:collection-available($path))) then
+		<Overwrite path="{$path}" collections="0" files="0" status="missing"/>
+	else
+		let $node := local:overwrite-node($path, $col-mode, $file-mode, $owner, $group)
+		return
+			<Overwrite path="{$path}" collections="{$node/@collections}" files="{$node/@files}" status="set"/>
+};
+
+declare function local:overwrite-node(
+	$path as xs:string,
+	$col-mode as xs:string,
+	$file-mode as xs:string,
+	$owner as xs:string,
+	$group as xs:string
+) as element(Node) {
+	let $_col := (
+		sm:chmod(xs:anyURI($path), $col-mode),
+		if ($owner = '') then () else sm:chown(xs:anyURI($path), $owner),
+		if ($group = '') then () else sm:chgrp(xs:anyURI($path), $group)
+	)
+	let $files := xmldb:get-child-resources($path)
+	let $_files :=
+		for $name in $files
+		let $uri := xs:anyURI($path || '/' || $name)
+		return (
+			sm:chmod($uri, $file-mode),
+			if ($owner = '') then () else sm:chown($uri, $owner),
+			if ($group = '') then () else sm:chgrp($uri, $group)
+		)
+	let $children :=
+		for $child in xmldb:get-child-collections($path)
+		return local:overwrite-node($path || '/' || $child, $col-mode, $file-mode, $owner, $group)
+	return
+		<Node
+			collections="{1 + sum($children/@collections)}"
+			files="{count($files) + sum($children/@files)}"/>
+};
+
+declare function local:permissions($path as item()) as element()? {
+	try {
+		let $raw := sm:get-permissions(xs:anyURI(string($path)))
+		return ($raw/sm:permission, $raw[self::element()][@mode])[1]
+	} catch * {
+		()
+	}
+};
+
+declare function local:clear-acl-if-present($path as item()) as item()? {
+	let $perm := local:permissions($path)
+	let $raw-entries := string(($perm//*:acl/@entries)[1])
+	let $entries := if ($raw-entries castable as xs:integer) then xs:integer($raw-entries) else 0
+	return
+		if ($entries gt 0 or exists($perm//*:ace)) then
+			sm:clear-acl(xs:anyURI(string($path)))
+		else
+			()
+};
+
+declare function local:chmod($path as item(), $mode as xs:string) as item()? {
+	let $perm := local:permissions($path)
+	return
+		if (string($perm/@mode) = $mode) then ()
+		else sm:chmod(xs:anyURI(string($path)), $mode)
+};
+
+declare function local:chown($path as item(), $owner as xs:string) as item()? {
+	let $perm := local:permissions($path)
+	return
+		if (string($perm/@owner) = $owner) then ()
+		else sm:chown(xs:anyURI(string($path)), $owner)
+};
+
+declare function local:chgrp($path as item(), $group as xs:string) as item()? {
+	let $perm := local:permissions($path)
+	return
+		if (string($perm/@group) = $group) then ()
+		else sm:chgrp(xs:anyURI(string($path)), $group)
 };
 
 declare function local:ensure-collection($path as xs:string) as xs:string {
@@ -79,16 +171,20 @@ declare function local:set-users($RootCollection as xs:string, $Owner as xs:stri
 		where not(starts-with(string($Collection), 'Error:'))
 			and not(starts-with(string($Collection), $RootCollection || '/data'))
 			and not(starts-with(string($Collection), $RootCollection || '/token-store'))
+			and not(starts-with(string($Collection), $RootCollection || '/intelligence'))
+			and not(starts-with(string($Collection), $RootCollection || '/webapp'))
+			and not(starts-with(string($Collection), $RootCollection || '/_webapp'))
 		return
 			<collection>
-			{ sm:chown ($Collection, $Owner) }
-			{ sm:chgrp ($Collection, $Group) }
+			{ local:chown($Collection, $Owner) }
+			{ local:chgrp($Collection, $Group) }
 			{
 				for $FileName in xmldb:get-child-resources($Collection)
+				let $file := $Collection||'/'||$FileName
 				return (
-					sm:chown (xs:anyURI($Collection||'/'||$FileName), $Owner)
+					local:chown($file, $Owner)
 					,
-					sm:chgrp (xs:anyURI($Collection||'/'||$FileName), $Group)
+					local:chgrp($file, $Group)
 				)
 			}
 			</collection>
@@ -100,8 +196,13 @@ declare function local:set-rights($RootCollection as xs:string) as element(SetRi
 	(: Basis-Rechte für App-Tree; /data nur Collection-Modus, kein Tenant-Walk. :)
 	let $collections :=
 		for $Collection in (local:list-collections($RootCollection), xs:anyURI($RootCollection))
-		where not(starts-with(string($Collection), $RootCollection || '/data/'))
-			or string($Collection) = $RootCollection || '/data'
+		where (
+				not(starts-with(string($Collection), $RootCollection || '/data/'))
+				or string($Collection) = $RootCollection || '/data'
+			)
+			and not(starts-with(string($Collection), $RootCollection || '/intelligence'))
+			and not(starts-with(string($Collection), $RootCollection || '/webapp'))
+			and not(starts-with(string($Collection), $RootCollection || '/_webapp'))
 		return $Collection
 	let $results :=
 		for $Collection in $collections
@@ -111,25 +212,24 @@ declare function local:set-rights($RootCollection as xs:string) as element(SetRi
 			else
 				let $_collection :=
 					if (matches($Collection, $RootCollection||'/modules$')) then
-						sm:chmod($Collection, 'rwxr-xr-x')
+						local:chmod($Collection, 'rwxr-xr-x')
 					else if (matches($Collection, $RootCollection||'/modules/functions$')) then
-						sm:chmod($Collection, 'rwxr-xr-x')
+						local:chmod($Collection, 'rwxr-xr-x')
 					else if (matches($Collection, $RootCollection||'/initialize$')) then
-						sm:chmod($Collection, 'rwxr-xr-x')
+						local:chmod($Collection, 'rwxr-xr-x')
 					else if (starts-with($Collection, $RootCollection||'/token-store')) then
 						(
-							sm:chmod($Collection, 'rwx------'),
-							sm:chown(xs:anyURI($Collection), 'admin'),
-							sm:chgrp(xs:anyURI($Collection), 'dba')
+							local:chmod($Collection, 'rwx------'),
+							local:chown($Collection, 'admin'),
+							local:chgrp($Collection, 'dba')
 						)
 					else if (starts-with($Collection, $RootCollection||'/data')) then
-						sm:chmod($Collection, 'rwxrwx---')
+						local:chmod($Collection, 'rwxrwx---')
 					else
-						sm:chmod(xs:anyURI($Collection), 'rwxrwx--x')
+						local:chmod($Collection, 'rwxrwx--x')
 				let $WebUri := substring-after($Collection, $RootCollection)
 				for $FileName in xmldb:get-child-resources($Collection)
-				let $FileUri := xs:anyURI($Collection||'/'||$FileName)
-				let $_clear := sm:clear-acl($FileUri)
+				let $FileUri := $Collection||'/'||$FileName
 				return
 					if (matches($FileName, '__contents__.xml$')) then
 						let $_ := xmldb:remove($Collection, $FileName)
@@ -138,73 +238,77 @@ declare function local:set-rights($RootCollection as xs:string) as element(SetRi
 						let $_ := xmldb:remove($Collection, $FileName)
 						return ()
 					else
+						let $_clear := local:clear-acl-if-present($FileUri)
 						let $error :=
 							if (starts-with($WebUri, '/token-store')) then
 								let $_ := (
-									sm:chmod($FileUri, 'rw-------'),
-									sm:chown($FileUri, 'admin'),
-									sm:chgrp($FileUri, 'dba')
+									local:chmod($FileUri, 'rw-------'),
+									local:chown($FileUri, 'admin'),
+									local:chgrp($FileUri, 'dba')
 								)
 								return ()
 							else if (matches($WebUri, '^$') and matches($FileName, '^controller.xql$')) then
-								let $_ := sm:chmod($FileUri, 'rwxr-xr-x')
+								let $_ := local:chmod($FileUri, 'rwxr-xr-x')
 								return ()
 							else if (matches($WebUri, '^$')) then
 								if (matches($FileName, '^initialize\.xqy$')) then
-									let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
+									let $_ := local:chmod($FileUri, 'rwsr-xr-x')
 									return ()
 								else if (matches($FileName, '\.(ico|txt)$')) then
-									let $_ := sm:chmod($FileUri, 'rwxrwxr-x')
+									let $_ := local:chmod($FileUri, 'rwxrwxr-x')
 									return ()
 								else if (matches($FileName, '\.(xml)$')) then
-									let $_ := sm:chmod($FileUri, 'rwxrwxr-x')
+									let $_ := local:chmod($FileUri, 'rwxrwxr-x')
 									return ()
 								else
-									let $_ := sm:chmod($FileUri, 'rwxr-xr-x')
+									let $_ := local:chmod($FileUri, 'rwxr-xr-x')
 									return ()
 							else if (matches($WebUri, '^/initialize') and matches($FileName, '^restxq-[a-z\-]+\.xqy$')) then
-								let $_ := sm:chmod($FileUri, 'rwxrwx--x')
+								let $_ := local:chmod($FileUri, 'rwxrwx--x')
 								return ()
 							else if (matches($WebUri, '^/initialize') and matches($FileName, '^module_.*\.(xqm|xqy)$')) then
-								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
+								let $_ := local:chmod($FileUri, 'rwsr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/initialize') and matches($FileName, '\.(xconf|xar)$')) then
-								let $_ := sm:chmod($FileUri, 'rw-r-----')
+								let $_ := local:chmod($FileUri, 'rw-r-----')
 								return ()
 							else if (matches($WebUri, '^/initialize')) then
-								let $_ := sm:chmod($FileUri, 'rwxr-xr-x')
+								let $_ := local:chmod($FileUri, 'rwxr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^(restxq-email\.xqy|module_email\.xqm)$')) then
-								let $_ := sm:chmod($FileUri, 'rwsrwxr-x')
+								let $_ := local:chmod($FileUri, 'rwsrwxr-x')
 								return ()
-							else if (matches($WebUri, '^/modules') and matches($FileName, '^(module_document-intelligence\.xqm|document_intelligence_process\.xqy|document_intelligence_check\.xqy)$')) then
-								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
+							else if (matches($WebUri, '^/modules') and matches($FileName, '^(module_document-intelligence\.xqm|document_intelligence_process\.xqy|document_intelligence_check\.xqy|document_intelligence_reset\.xqy|document_intelligence_restart\.xqy|document_intelligence_queue\.xqy)$')) then
+								let $_ := local:chmod($FileUri, 'rwsr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^(module_auth|module_tenant|module_user)\.xqm$')) then
 								(: Setuid: Bearer läuft als guest. Token-Store, Mandanten und Benutzer-Admin brauchen den Owner. :)
-								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
+								let $_ := local:chmod($FileUri, 'rwsr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^restxq-[a-z\-]+\.xqy$')) then
 								(: Setuid: Bearer-API läuft bei eXist als guest; DB-Zugriff + App-Rechte über user:* :)
-								let $_ := sm:chmod($FileUri, 'rwsr-xr-x')
+								let $_ := local:chmod($FileUri, 'rwsr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/modules') and matches($FileName, '^module_[a-z\-]+\.xqm$')) then
-								let $_ := sm:chmod($FileUri, 'rwxrwxr-x')
+								let $_ := local:chmod($FileUri, 'rwxrwxr-x')
 								return ()
 							else if (matches($WebUri, '^/modules')) then
-								let $_ := sm:chmod($FileUri, 'rwxrwx--x')
+								let $_ := local:chmod($FileUri, 'rwxrwx--x')
 								return ()
 							else if (matches($WebUri, '^/views')) then
-								let $_ := sm:chmod($FileUri, 'rwxr-xr-x')
+								let $_ := local:chmod($FileUri, 'rwxr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/resources') or matches($WebUri, '^/recources')) then
-								let $_ := sm:chmod($FileUri, 'rwxr-xr-x')
+								let $_ := local:chmod($FileUri, 'rwxr-xr-x')
 								return ()
 							else if (matches($WebUri, '^/data')) then
-								let $_ := sm:chmod($FileUri, 'rwxrw----')
+								let $_ := local:chmod($FileUri, 'rwxrw----')
+								return ()
+							else if (matches($WebUri, '^/docu')) then
+								let $_ := local:chmod($FileUri, 'rwxr-xr-x')
 								return ()
 							else
-								let $_ := sm:chmod($FileUri, 'rwxr-xr-x')
+								let $_ := local:chmod($FileUri, 'rwxr-xr-x')
 								return <error type="4" weburi="{$WebUri}" file="{$FileName}">File is not part of list!</error>
 						return ($error, <file/>)
 	let $errors := $results[self::error]
@@ -222,7 +326,6 @@ declare function local:register-restxq($col as xs:string) as element(RestXqModul
 	return
 		<RestXqModule name="{$col||'/'||$FileName}">
 		{ exrest:register-module(xs:anyURI($col||'/'||$FileName)) }
-		{ exrest:find-resource-functions(xs:anyURI($col||'/'||$FileName)) }
 		</RestXqModule>
 };
 
@@ -260,14 +363,14 @@ let $FolderTokenStore :=
 			)
 		let $_ :=
 			(
-				sm:chmod(xs:anyURI($store-col), 'rwx------'),
-				sm:chown(xs:anyURI($store-col), 'admin'),
-				sm:chgrp(xs:anyURI($store-col), 'dba'),
-				sm:clear-acl(xs:anyURI($store-col)),
-				sm:chmod(xs:anyURI($tokens-col), 'rwx------'),
-				sm:chown(xs:anyURI($tokens-col), 'admin'),
-				sm:chgrp(xs:anyURI($tokens-col), 'dba'),
-				sm:clear-acl(xs:anyURI($tokens-col))
+				local:chmod($store-col, 'rwx------'),
+				local:chown($store-col, 'admin'),
+				local:chgrp($store-col, 'dba'),
+				local:clear-acl-if-present($store-col),
+				local:chmod($tokens-col, 'rwx------'),
+				local:chown($tokens-col, 'admin'),
+				local:chgrp($tokens-col, 'dba'),
+				local:clear-acl-if-present($tokens-col)
 			)
 		return $tokens-col
 	} catch * {
@@ -277,16 +380,19 @@ let $FolderInit := local:ensure-collection($CurrentRoot || '/initialize')
 
 let $resSetRights := local:set-rights($CurrentRoot)
 let $userAccess := local:set-users($CurrentRoot||'/','admin','docman')
+let $webapp := (
+	local:overwrite-tree($CurrentRoot || '/webapp', 'rwxr-xr-x', 'rwxr-xr-x', 'admin', 'docman'),
+	local:overwrite-tree($CurrentRoot || '/_webapp', 'rwxr-xr-x', 'rwxr-xr-x', 'admin', 'docman'),
+	(: Collections brauchen x, sonst ist der Baum nicht lesbar. Dateien nur r. :)
+	local:overwrite-tree($CurrentRoot || '/intelligence', 'r-xr-xr-x', 'r--r--r--', '', '')
+)
 
 let $restXqModules := (
 	local:register-restxq($CurrentRoot||'/modules'),
 	local:register-restxq($CurrentRoot||'/initialize')
 )
 
-let $invalidRestXqModules := if (exrest:invalid-modules() != ()) then
-		<error>Invalid RestXqModules: {exrest:invalid-modules()}</error>
-	else
-		()
+let $invalidRestXqModules := exrest:invalid-modules()
 
 let $index-config := local:deploy-index-config($CurrentRoot)
 
@@ -299,10 +405,16 @@ return
 		<RepoRoot>{repo:get-root()}</RepoRoot>
 	</Environment>
 	{$resSetRights}
+	{$webapp}
 	<RestXq>
 		{$restXqModules}
+		{
+			if ($invalidRestXqModules != ()) then
+				<error>Invalid RestXqModules: {$invalidRestXqModules}</error>
+			else
+				()
+		}
 		{$invalidRestXqModules}
-		{exrest:invalid-modules()}
 		<MissingDependencies>{exrest:missing-dependencies()}</MissingDependencies>
 	</RestXq>
 </result>

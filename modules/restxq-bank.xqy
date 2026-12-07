@@ -639,22 +639,28 @@ function dmbank:updateViaFinTSJson($user as xs:string*, $tenant as xs:string, $y
                 <error>Ungueltiger Zeitraum: from={$from} liegt nach till={$till}.</error>
             </result>
         else
-            let $bank-statement := banking:updateViaFinTS($main:home-data, $tenant, $bank-account, $year, $from, $till, $import='yes')
-            return
+            try {
+                let $bank-statement := banking:updateViaFinTS($main:home-data, $tenant, $bank-account, $year, $from, $till, $import='yes')
+                return
+                    <result src="updateviafints">
+                        <Parameter>
+                            <From>{$from}</From>
+                            <Till>{$till}</Till>
+                            <HistoryDays>{$history-days}</HistoryDays>
+                            {
+                                if ($history-capped) then
+                                    <HistoryDaysCapped from="{$history-wanted}" to="{$history-days}" reason="interactive-max-90"/>
+                                else ()
+                            }
+                            <BankAccount>{$bank-account}</BankAccount>
+                        </Parameter>
+                        <FinTS>{$bank-statement}</FinTS>
+                    </result>
+            } catch * {
                 <result src="updateviafints">
-                    <Parameter>
-                        <From>{$from}</From>
-                        <Till>{$till}</Till>
-                        <HistoryDays>{$history-days}</HistoryDays>
-                        {
-                            if ($history-capped) then
-                                <HistoryDaysCapped from="{$history-wanted}" to="{$history-days}" reason="interactive-max-90"/>
-                            else ()
-                        }
-                        <BankAccount>{$bank-account}</BankAccount>
-                    </Parameter>
-                    <FinTS>{$bank-statement}</FinTS>
+                    <error code="{$err:code}">{$err:description}</error>
                 </result>
+            }
 };
 
 declare
@@ -721,6 +727,60 @@ function dmbank:importHibiscusXml($user as xs:string*, $tenant as xs:string, $ye
 		(
 			<rest:response>
 				<http:response status="400" message="Hibiscus import failed"/>
+			</rest:response>
+			,
+			<error>{$err:code, $err:description}</error>
+		)
+	}
+};
+
+(:
+MT940/STA-Datei. Dieselbe Lückenregel wie Hibiscus.
+POST /docman/xml/tenants/{tenant}/years/{year}/banks/{kto}/mt940?from=&till=&import=yes|no
+:)
+declare
+    %rest:POST("{$body}")
+    %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/banks/{$bank-account}/mt940")
+    %rest:query-param("user", "{$user}", "Guest")
+    %rest:query-param("from", "{$from-input}", "")
+    %rest:query-param("till", "{$till-input}", "")
+    %rest:query-param("import", "{$import}", "no")
+    %rest:header-param("Authorization", "{$authorization}", "")
+    %rest:header-param("X-Docman-Token", "{$docman-token}", "")
+    %rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
+    %rest:consumes("text/plain")
+    %rest:consumes("application/octet-stream")
+    %rest:consumes("text/xml")
+    %output:method("xml")
+    %output:media-type("text/xml")
+function dmbank:importMt940Xml($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string, $from-input, $till-input, $import, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*, $body) {
+	try {
+		let $credentials := ($authorization, $docman-token, $docman-bearer)
+		let $_ := user:requirePermission($main:home-data, $tenant, 'bankmovements', $bank-account, 'CHANGE', $credentials)
+		let $min-date := xs:date(concat($year, '-01-01'))
+		let $max-date := xs:date(concat($year, '-12-31'))
+		let $from := if ($from-input castable as xs:date) then max(($min-date, xs:date($from-input))) else $min-date
+		let $till := if ($till-input castable as xs:date) then min(($max-date, xs:date($till-input))) else $max-date
+		return
+			if ($from gt $till) then
+				<Mt940Import>
+					<error code="PERIOD">Der Zeitraum muss im Jahr {$year} liegen.</error>
+				</Mt940Import>
+			else
+				banking:importMt940(
+					$main:home-data,
+					$tenant,
+					$body,
+					$from,
+					$till,
+					$bank-account,
+					$import = 'yes'
+				)
+	}
+	catch * {
+		(
+			<rest:response>
+				<http:response status="400" message="MT940 import failed"/>
 			</rest:response>
 			,
 			<error>{$err:code, $err:description}</error>

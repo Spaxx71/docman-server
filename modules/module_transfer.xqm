@@ -277,6 +277,8 @@ declare function transfer:adopt-incoming($home-data as xs:string, $tenant as xs:
 };
 
 declare function transfer:index ($home-data as xs:string, $tenant as xs:string, $year as xs:integer) {
+	(: Seitenaufruf holt den Job zurück, wenn der Planer nach einem Neustart leer ist. :)
+	let $wake := di:wake($home-data)
 	let $adopted := transfer:adopt-incoming($home-data, $tenant, $year)
 	let $collection-transfer := $home-data||'/'||$tenant||'/'||$year||'/transfer'
 	(: count erzwingt die Bereinigung, bevor die Liste gelesen wird. :)
@@ -298,7 +300,7 @@ declare function transfer:index ($home-data as xs:string, $tenant as xs:string, 
 				{ di:load($home-data, $tenant, $year, $document)[self::DocmanIntelligence] }
 			</Item>
 	return
-	<Transfer version="1.0" tenantId="{$tenant}" yearId="{$year}">
+	<Transfer version="1.0" tenantId="{$tenant}" yearId="{$year}" intelligence-job="{$wake}">
 		<Files>
 		{
 		for $item in $items

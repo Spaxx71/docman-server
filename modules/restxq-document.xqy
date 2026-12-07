@@ -28,6 +28,7 @@ import module namespace main="http://bintellix.com/docman/main" at "/db/apps/doc
 import module namespace document="http://bintellix.com/docman/document" at "/db/apps/docman/modules/module_document.xqm";
 import module namespace match="http://bintellix.com/docman/match" at "/db/apps/docman/modules/module_match.xqm";
 import module namespace di="http://bintellix.com/docman/document-intelligence" at "/db/apps/docman/modules/module_document-intelligence.xqm";
+import module namespace user="http://bintellix.com/docman/user" at "/db/apps/docman/modules/module_user.xqm";
 
 declare namespace rest="http://exquery.org/ns/restxq";
 declare namespace output="http://www.w3.org/2010/xslt-xquery-serialization";
@@ -311,6 +312,104 @@ declare
     %output:method("xml")
 function dmdocument:intelligenceCheckForYear($user as xs:string*, $tenant as xs:string, $year as xs:integer) {
 	dmdocument:intelligenceCheck($user)
+};
+
+declare function local:queue-forbidden() as item()+ {
+	(
+		<rest:response>
+			<http:response status="403" message="Keine Berechtigung: tenant_settings/CHANGE"/>
+		</rest:response>
+		,
+		<error code="Forbidden">Keine Berechtigung: tenant_settings/CHANGE</error>
+	)
+};
+
+(: Queue gehört zum Mandanten. Der Scheduler bleibt unangetastet.
+   RESTXQ hat kein Request-Objekt, deshalb kein request:set-attribute. :)
+declare function local:tenant-queue($tenant as xs:string, $action as xs:string, $credentials as xs:string*) as item()* {
+	if (not(user:hasPermission($main:home-data, $tenant, 'tenant_settings', (), 'CHANGE', $credentials))) then
+		local:queue-forbidden()
+	else if ($action = 'clear') then
+		di:clear-tenant-queue($main:home-data, $tenant)
+	else
+		di:tenant-queue-status($main:home-data, $tenant)
+};
+
+(:
+	GET  /api/xml/tenants/{tenant}/document-intelligence/queue
+	POST /api/xml/tenants/{tenant}/document-intelligence/queue
+	Nur die Queue dieses Mandanten, über alle Jahre.
+:)
+declare
+    %rest:GET
+    %rest:path("/docman/xml/tenants/{$tenant}/document-intelligence/queue")
+    %rest:query-param("user", "{$user}", "Guest")
+    %rest:header-param("Authorization", "{$authorization}", "")
+    %rest:header-param("X-Docman-Token", "{$docman-token}", "")
+    %rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
+    %output:media-type("application/xml")
+    %output:method("xml")
+function dmdocument:tenantQueueStatus($user as xs:string*, $tenant as xs:string, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	try {
+		local:tenant-queue($tenant, 'status', ($authorization, $docman-token, $docman-bearer))
+	} catch * {
+		<error>{$err:code, $err:description}</error>
+	}
+};
+
+declare
+    %rest:POST
+    %rest:path("/docman/xml/tenants/{$tenant}/document-intelligence/queue")
+    %rest:query-param("user", "{$user}", "Guest")
+    %rest:header-param("Authorization", "{$authorization}", "")
+    %rest:header-param("X-Docman-Token", "{$docman-token}", "")
+    %rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
+    %output:media-type("application/xml")
+    %output:method("xml")
+function dmdocument:tenantQueueClear($user as xs:string*, $tenant as xs:string, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	try {
+		local:tenant-queue($tenant, 'clear', ($authorization, $docman-token, $docman-bearer))
+	} catch * {
+		<error>{$err:code, $err:description}</error>
+	}
+};
+
+(:
+	POST /api/xml/tenants/{tenant}/years/{year}/document-intelligence/restart
+	POST /api/xml/tenants/{tenant}/years/{year}/document-intelligence/reset
+	reset leert nur die Queue des Mandanten im Pfad, nicht die eines Jahres und nicht die der anderen Mandanten.
+:)
+declare
+    %rest:POST
+    %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/document-intelligence/restart")
+    %rest:query-param("user", "{$user}", "Guest")
+    %output:media-type("application/xml")
+    %output:method("xml")
+function dmdocument:intelligenceRestart($user as xs:string*, $tenant as xs:string, $year as xs:integer) {
+	try {
+		let $result := util:eval(xs:anyURI('/db/apps/docman/modules/functions/document_intelligence_restart.xqy'))
+		return
+			if ($result instance of element()) then
+				di:detach($result)
+			else
+				$result
+	} catch * {
+		<error>{$err:code, $err:description}</error>
+	}
+};
+
+declare
+    %rest:POST
+    %rest:path("/docman/xml/tenants/{$tenant}/years/{$year}/document-intelligence/reset")
+    %rest:query-param("user", "{$user}", "Guest")
+    %rest:header-param("Authorization", "{$authorization}", "")
+    %rest:header-param("X-Docman-Token", "{$docman-token}", "")
+    %rest:header-param("X-Docman-Bearer", "{$docman-bearer}", "")
+    %output:media-type("application/xml")
+    %output:method("xml")
+function dmdocument:intelligenceReset($user as xs:string*, $tenant as xs:string, $year as xs:integer, $authorization as xs:string*, $docman-token as xs:string*, $docman-bearer as xs:string*) {
+	(: $year bleibt im Pfad, die Queue hängt aber am Mandanten. :)
+	dmdocument:tenantQueueClear($user, $tenant, $authorization, $docman-token, $docman-bearer)
 };
 
 declare
