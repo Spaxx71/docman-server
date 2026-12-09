@@ -135,7 +135,7 @@ function dmmessage:getMessage($user as xs:string*, $tenant as xs:string, $messag
 	let $filename := concat('hbci_',$message-id,'_send.dm.xml')
 	let $data := doc(concat($main:home-data,'/',$filename))
 
-	(: Bis 90s auf TAN/App-Freigabe warten (DKB-App braucht oft länger). :)
+	(: Bis 90s auf TAN oder die Bestätigung der Bank-App warten. :)
 	let $timeout := for $i in (1 to 90)
 		let $data := doc(concat($main:home-data,'/',$filename))
 		return
