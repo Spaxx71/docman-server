@@ -1885,6 +1885,11 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 };
 
 declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank-account as xs:string, $year as xs:integer, $from as xs:date?, $till as xs:date?, $doImport as xs:boolean?, $mode as xs:string) {
+	banking:updateViaFinTS($home-data, $tenant, $bank-account, $year, $from, $till, $doImport, $mode, 'all')
+};
+
+(: phase=init hält die Bank-Session nach der Anmeldung offen. phase=fetch holt die Umsätze in einem zweiten HTTP-Aufruf, damit jede photoTAN ein eigenes Proxy-Fenster hat. :)
+declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank-account as xs:string, $year as xs:integer, $from as xs:date?, $till as xs:date?, $doImport as xs:boolean?, $mode as xs:string, $phase as xs:string) {
 	let $start := if ($from castable as xs:date) then xs:date($from) else format-date(current-dateTime()-xs:dayTimeDuration('P90D'),'[Y0000]-[M00]-[D00]') 
 	let $end := if ($till castable as xs:date) then xs:date($till) else format-date(current-dateTime()-xs:dayTimeDuration('P1D'),'[Y0000]-[M00]-[D00]')
 	let $bank := (collection($home-data||'/'||$tenant||'/'||$year)/BankAccount[@kto=$bank-account])[1]
@@ -1930,28 +1935,34 @@ declare function banking:updateViaFinTS ($home-data, $tenant as xs:string, $bank
 			error(xs:QName('docman:NoValidBankAccount'),'The bank account &apos;'||$bank-account||'&apos; for year &apos;'||$year||'&apos; within '||$from||' and '||$till||' is not valid.')
 		else
 			let $authHeader := "Basic " || util:base64-encode('bix-accounting'||':'||'bix-acc')
+			let $phase-eff := if ($phase = ('init', 'fetch')) then $phase else 'all'
 			
 			(: Genau ein Init-Versuch pro API-Aufruf: kein automatischer Retry, um Sperr-Risiko zu vermeiden. :)
-			let $bank-statement-init := banking:hbci-initialize($account-key, $port, $blz, $bic, $iban, $ktnr, $bank-user-id, $customer-id, $secret, $auth-type, $pin, $message-in-url, $message-out-url, $authHeader, $passport, $mode-eff)
+			let $bank-statement-init :=
+				if ($phase-eff = 'fetch') then <initialized reused="true"/>
+				else banking:hbci-initialize($account-key, $port, $blz, $bic, $iban, $ktnr, $bank-user-id, $customer-id, $secret, $auth-type, $pin, $message-in-url, $message-out-url, $authHeader, $passport, $mode-eff)
 			let $init-text := banking:as-string($bank-statement-init)
 			return
 				let $hbci-version := banking:hbci-module-version()
 				return
-				if (contains($init-text, 'SCA_REQUIRED')) then
+				if ($phase-eff != 'fetch' and contains($init-text, 'SCA_REQUIRED')) then
 					let $closed := try { hbci4java:close($account-key) } catch * { () }
 					return
 						<error code="SCA_REQUIRED" mode="{$mode-eff}" passport="{$passport}" hbci-module="{$hbci-version}" fints-account="{$ktnr}">
 							<bank-statement-init>{$init-text}</bank-statement-init>
 						</error>
-				else if (contains($init-text, 'unerwarteter Fehler')
+				else if ($phase-eff != 'fetch' and (
+					contains($init-text, 'unerwarteter Fehler')
 					or contains($init-text, 'initialize failed')
 					or contains($init-text, 'kann kein Passport')
-					or contains($init-text, 'already exist')) then
+					or contains($init-text, 'already exist'))) then
 					let $closed := try { hbci4java:close($account-key) } catch * { () }
 					return
 						<error url="hbci4java:initialize" passport="{$passport}" mode="{$mode-eff}" hbci-module="{$hbci-version}" fints-account="{$ktnr}">
 							<bank-statement-init>{$init-text}</bank-statement-init>
 						</error>
+				else if ($phase-eff = 'init') then
+					<initialized account-key="{$account-key}" passport="{$passport}" hbci-module="{$hbci-version}" fints-account="{$ktnr}">{$init-text}</initialized>
 				else
 					let $bank-statement-text := hbci4java:getTransactions($account-key, $start, $end)
 					let $bank-statement-close := hbci4java:close($account-key)

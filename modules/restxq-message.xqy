@@ -78,6 +78,35 @@ declare function local:maybe-decode-hbci-text($text as xs:string?) as xs:string 
 				if ($readable) then $decoded else $raw
 };
 
+declare function local:hbci-timestamp($message as element(Message)) as xs:dateTime? {
+	let $raw := normalize-space(string($message/@timestamp))
+	return
+		if ($raw castable as xs:dateTime) then xs:dateTime($raw)
+		else ()
+};
+
+(: Grosse photoTAN-SVGs und Steuerzeichen lassen die JSON-Serialisierung mit HTTP 500 abbrechen. :)
+declare function local:hbci-json-text($text as xs:string) as xs:string {
+	(: Das äussere svg endet erst bei ]]></svg>. Ein frühes </svg> steht in der CDATA-Grafik. :)
+	let $without-svg :=
+		if (contains($text, '<svg')) then
+			replace(
+				replace($text, '<svg[^>]*>\s*<!\[CDATA\[[\s\S]*?\]\]>\s*</svg>', ''),
+				'<svg[^>]*>[\s\S]*?</svg>',
+				''
+			)
+		else $text
+	(: fn:replace kennt kein \x. Steuerzeichen ausser Tab, LF und CR entfernen. :)
+	let $clean := codepoints-to-string(
+		for $cp in string-to-codepoints($without-svg)
+		where $cp = (9, 10, 13) or $cp ge 32
+		return $cp
+	)
+	return
+		if (string-length($clean) le 400000) then $clean
+		else substring($clean, 1, 400000)
+};
+
 declare function local:hbci-message-type($text as xs:string) as xs:string {
 	if (contains($text, 'type="flicker"') or contains($text, "type='flicker'")) then 'flicker'
 	else if (contains($text, 'type="qr"') or contains($text, "type='qr'")) then 'qr'
@@ -195,22 +224,37 @@ declare
 	%output:method("json")
 	%output:media-type("application/json") 
 function dmmessage:getMessageFromHbciJson($user as xs:string*, $tenant as xs:string, $message-id as xs:string) {
-
-	let $data := doc(concat($main:home-data,'/hbci_',$message-id,'_receive.dm.xml'))
-	(:
-	let $jdata := <json objects="json Message">{$data/Messages/*}</json>
-	let $jdatatxt := json:serialize($jdata)
-	:)
-		for $message at $id in $data/Messages/Message
-		let $text := local:maybe-decode-hbci-text(string($message))
-		where $message/@timestamp > current-dateTime() - xs:dayTimeDuration("P1D")
+	(: Leere Sequenz serialisiert eXist bei method=json als HTTP 500. Immer ein Array liefern. :)
+	try {
+		let $data := doc(concat($main:home-data,'/hbci_',$message-id,'_receive.dm.xml'))
+		(: current-dateTime() ist xs:dateTimeStamp; der Vergleich mit xs:dateTime wirft XPTY0004. :)
+		let $since := xs:dateTime(string(current-dateTime() - xs:dayTimeDuration("P1D")))
+		let $recent :=
+			for $message in $data/Messages/Message
+			let $ts := local:hbci-timestamp($message)
+			where exists($ts) and $ts > $since
+			return $message
 		return
-			map {
-				"nr": $id,
-				"timestamp": substring($message/@timestamp/data(),1,19),
-				"type": local:hbci-message-type($text),
-				"text": $text
+			array {
+				for $message at $id in $recent
+				let $text := local:hbci-json-text(local:maybe-decode-hbci-text(string($message)))
+				return map {
+					"nr": $id,
+					"timestamp": substring(string($message/@timestamp), 1, 19),
+					"type": local:hbci-message-type($text),
+					"text": $text
+				}
 			}
+	} catch * {
+		array {
+			map {
+				"nr": 0,
+				"timestamp": "",
+				"type": "text",
+				"text": concat("HBCI-Meldungen nicht lesbar: ", string($err:code), " ", string($err:description))
+			}
+		}
+	}
 };
 
 declare
@@ -224,10 +268,11 @@ function dmmessage:getMessageFromHbciXml($user as xs:string*, $tenant as xs:stri
 	return
 		<Messages>{
 			for $message at $id in $data/Messages/Message
-			let $text := local:maybe-decode-hbci-text(string($message))
-			where $message/@timestamp > current-dateTime() - xs:dayTimeDuration("P1D")
+			let $ts := local:hbci-timestamp($message)
+			let $text := local:hbci-json-text(local:maybe-decode-hbci-text(string($message)))
+			where exists($ts) and $ts > xs:dateTime(string(current-dateTime() - xs:dayTimeDuration("P1D")))
 			return
-				<Message nr="{$id}" timestamp="{substring($message/@timestamp/data(),1,19)}" type="{local:hbci-message-type($text)}">{$text}</Message>
+				<Message nr="{$id}" timestamp="{substring(string($message/@timestamp),1,19)}" type="{local:hbci-message-type($text)}">{$text}</Message>
 		}</Messages>
 };
 

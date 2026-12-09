@@ -602,9 +602,10 @@ declare
     %rest:query-param("from", "{$from-input}", "")
     %rest:query-param("till", "{$till-input}", "")
     %rest:query-param("import", "{$import}", "no")
+    %rest:query-param("phase", "{$phase}", "all")
     %output:method("json")
 
-function dmbank:updateViaFinTSJson($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string, $from-input, $till-input, $import)
+function dmbank:updateViaFinTSJson($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string, $from-input, $till-input, $import, $phase)
 {
     let $min-date := xs:date(concat($year, '-01-01'))
     let $max-date := xs:date(concat($year, '-12-31'))
@@ -640,7 +641,8 @@ function dmbank:updateViaFinTSJson($user as xs:string*, $tenant as xs:string, $y
             </result>
         else
             try {
-                let $bank-statement := banking:updateViaFinTS($main:home-data, $tenant, $bank-account, $year, $from, $till, $import='yes')
+                let $phase-eff := if ($phase = ('init', 'fetch')) then $phase else 'all'
+                let $bank-statement := banking:updateViaFinTS($main:home-data, $tenant, $bank-account, $year, $from, $till, $import='yes', 'interactive', $phase-eff)
                 return
                     <result src="updateviafints">
                         <Parameter>
@@ -670,10 +672,11 @@ declare
     %rest:query-param("from", "{$from-input}", "")
     %rest:query-param("till", "{$till-input}", "")
     %rest:query-param("import", "{$import}", "no")
+    %rest:query-param("phase", "{$phase}", "all")
     %output:method("xml")
     %output:media-type("text/xml")
-function dmbank:updateViaFinTSXml($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string, $from-input, $till-input, $import) {
-	dmbank:updateViaFinTSJson($user, $tenant, $year, $bank-account, $from-input, $till-input, $import)
+function dmbank:updateViaFinTSXml($user as xs:string*, $tenant as xs:string, $year as xs:integer, $bank-account as xs:string, $from-input, $till-input, $import, $phase) {
+	dmbank:updateViaFinTSJson($user, $tenant, $year, $bank-account, $from-input, $till-input, $import, $phase)
 };
 
 (:
